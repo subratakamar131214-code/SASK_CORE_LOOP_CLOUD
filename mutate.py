@@ -272,6 +272,12 @@ class SurgicalAstModifier:
         5. Write back to disk atomically.
         """
         path = Path(file_path).resolve()
+        try:
+            from sask_v2.meta_strategy import assert_mutation_allowed
+
+            assert_mutation_allowed([path], root=Path(__file__).resolve().parent)
+        except ImportError:
+            pass
         original_source = path.read_text(encoding="utf-8")
         tree = cls.parse_source(original_source)
 
@@ -614,3 +620,104 @@ class TextMutator:
             f"{comment_prefix}{line}".rstrip() for line in header.strip().splitlines()
         )
         return f"{formatted_header}\n\n{text.lstrip()}"
+
+
+class SteppingStoneMutator:
+    """Quality-diversity facade over the persistent stepping-stone archive.
+
+    Variants are keyed by structural niche, not score alone, so a lower-scoring
+    but structurally novel candidate can survive and be mated later.
+    """
+
+    @staticmethod
+    def _archive(root: Optional[Union[str, Path]] = None):
+        from sask_v2.qd_archive import SteppingStoneArchive  # type: ignore[import]
+
+        return SteppingStoneArchive(root=root)
+
+    @classmethod
+    def record_variant(
+        cls,
+        source: str,
+        score: float,
+        descriptors: Dict[str, Any],
+        mechanisms: Optional[List[str]] = None,
+        parents: Optional[List[str]] = None,
+        root: Optional[Union[str, Path]] = None,
+    ) -> Dict[str, Any]:
+        return cls._archive(root).insert(
+            source, score, descriptors, mechanisms, parents
+        )
+
+    @classmethod
+    def snapshot(cls, root: Optional[Union[str, Path]] = None) -> Dict[str, Any]:
+        archive = cls._archive(root)
+        return {
+            "stats": archive.stats(),
+            "niches": archive.niche_map(),
+            "best": archive.best(),
+        }
+
+    @classmethod
+    def pollinate(
+        cls, limit: int = 2, root: Optional[Union[str, Path]] = None
+    ) -> List[Dict[str, Any]]:
+        return cls._archive(root).cross_pollinate(limit)
+
+    @classmethod
+    def gate_and_record(
+        cls,
+        candidate_source: str,
+        baseline_source: str,
+        cases: List[Dict[str, Any]],
+        *,
+        descriptors: Dict[str, Any],
+        mechanisms: Optional[List[str]] = None,
+        root: Optional[Union[str, Path]] = None,
+        min_gain: float = 0.02,
+        timeout: float = 10.0,
+    ) -> Dict[str, Any]:
+        """Falsification gate, then archive retention for novel niches."""
+        from sask_v2 import falsification  # type: ignore[import]
+
+        evaluated = falsification.evaluate_sources(
+            candidate_source, baseline_source, cases, timeout=timeout
+        )
+        decision = falsification.decide(evaluated, min_gain=min_gain)
+        archived: Optional[Dict[str, Any]] = None
+        if decision.get("action") == "promote" or decision.get("retain_in_archive"):
+            archived = cls._archive(root).insert(
+                candidate_source,
+                evaluated.get("candidate_score", 0.0),
+                descriptors,
+                mechanisms,
+            )
+        return {"decision": decision, "evaluation": evaluated, "archive": archived}
+
+
+class MetaStrategyEditor:
+    """Propose, sandbox-test, and commit edits to SASK's own heuristics."""
+
+    @staticmethod
+    def propose(plateau_state: Dict[str, Any], **kwargs: Any) -> Dict[str, Any]:
+        from sask_v2.meta_strategy import propose  # type: ignore[import]
+
+        return propose(plateau_state, **kwargs).to_dict()
+
+    @staticmethod
+    def stage_and_commit(
+        proposal: Dict[str, Any],
+        target_path: Union[str, Path],
+        candidate_source: str,
+        held_out_cases: List[Dict[str, Any]],
+        **kwargs: Any,
+    ) -> Dict[str, Any]:
+        from sask_v2.meta_strategy import SelfModificationPipeline  # type: ignore[import]
+
+        pipeline = SelfModificationPipeline(root=kwargs.pop("root", None))
+        staged = pipeline.stage(
+            proposal, target_path, candidate_source, held_out_cases, **kwargs
+        )
+        if staged.get("status") != "staged":
+            return {"stage": staged, "commit": None}
+        return {"stage": staged, "commit": pipeline.commit()}

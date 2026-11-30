@@ -116,6 +116,23 @@ except Exception:  # pragma: no cover - telemetry must never block the kernel
     cycle_telemetry = None  # type: ignore[assignment]
     _TELEMETRY_AVAILABLE = False
 
+# Autonomy-ceiling layer: quality-diversity archive, meta-strategy editing,
+# falsification gate, and physical/rubric escalation. Every piece degrades to a
+# no-op when the outer-ring package is absent, so v1 execution is unchanged.
+try:
+    from sask_v2 import falsification as v2_falsification  # type: ignore[import]
+    from sask_v2 import leaps as v2_leaps  # type: ignore[import]
+    from sask_v2 import meta_strategy as v2_meta  # type: ignore[import]
+    from sask_v2 import qd_archive as v2_archive  # type: ignore[import]
+
+    _CEILING_AVAILABLE = True
+except Exception:  # pragma: no cover - ceiling must never block the kernel
+    v2_falsification = None  # type: ignore[assignment]
+    v2_leaps = None  # type: ignore[assignment]
+    v2_meta = None  # type: ignore[assignment]
+    v2_archive = None  # type: ignore[assignment]
+    _CEILING_AVAILABLE = False
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
@@ -290,6 +307,30 @@ class AutomationKernel:
                 self._tuning = {}
         self._apply_tuning()
 
+        # Autonomy-ceiling machinery: persistent quality-diversity archive and
+        # a plateau detector that steers exploration. Never fatal.
+        self.stepping_stones: Optional[Any] = None
+        self._plateau_detector: Optional[Any] = None
+        self._ceiling_last: Dict[str, Any] = {}
+        self._search_allocation: Dict[str, Any] = {
+            "structural_rewrite_share": 0.2,
+            "local_tweak_share": 0.8,
+            "mode": "exploit",
+        }
+        if _CEILING_AVAILABLE:
+            try:
+                self.stepping_stones = v2_archive.SteppingStoneArchive(
+                    root=self.workspace_root
+                )
+            except Exception as exc:
+                logger.warning(f"Stepping-stone archive unavailable: {exc}")
+                self.stepping_stones = None
+            try:
+                self._plateau_detector = v2_meta.PlateauDetector()
+            except Exception as exc:
+                logger.warning(f"Plateau detector unavailable: {exc}")
+                self._plateau_detector = None
+
         # Integrated sub-services
         self.prover = ProverInterface()
         self.verifier = VerificationRunner(
@@ -419,7 +460,14 @@ class AutomationKernel:
         """Persist every extension for container handoff; never fatal."""
         saved: List[str] = []
         failures: Dict[str, str] = {}
-        for name in ("meta_prover", "curiosity", "manifold", "devil", "egraph"):
+        for name in (
+            "meta_prover",
+            "curiosity",
+            "manifold",
+            "devil",
+            "egraph",
+            "stepping_stones",
+        ):
             engine = getattr(self, name, None)
             if engine is None or not hasattr(engine, "save"):
                 continue
@@ -490,6 +538,192 @@ class AutomationKernel:
         except Exception as exc:
             logger.warning(f"Cycle telemetry finalize failed: {exc}")
             return None
+
+    def _cycle_variant_descriptors(
+        self, metrics: "CycleMetrics", details: Dict[str, Any]
+    ) -> Tuple[Dict[str, Any], List[str]]:
+        """Derive a behavioural/structural niche for the cycle's configuration."""
+        curiosity = details.get("curiosity") or {}
+        extensions = details.get("extensions") or {}
+        hypotheses = int(curiosity.get("hypotheses") or 0)
+        tools = sorted(
+            name
+            for name in (
+                "meta_prover",
+                "curiosity",
+                "manifold",
+                "devil_advocate",
+                "egraph",
+            )
+            if isinstance(extensions.get(name), dict)
+        )
+        depth = 1 + min(4, hypotheses // 2)
+        if hypotheses >= 4:
+            paradigm = "symbolic"
+        elif hypotheses:
+            paradigm = "hybrid"
+        else:
+            paradigm = "empirical"
+        duration = float(getattr(metrics, "duration_seconds", 0.0) or 0.0)
+        if duration >= 30.0:
+            compute = "heavy"
+        elif duration and duration < 2.0:
+            compute = "lean"
+        else:
+            compute = "balanced"
+        return (
+            {
+                "abstraction_depth": depth,
+                "paradigm": paradigm,
+                "tool_pattern": tools,
+                "compute_profile": compute,
+            },
+            tools or ["baseline"],
+        )
+
+    def _record_autonomy_ceiling(
+        self, metrics: "CycleMetrics", details: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        """Feed the cycle into plateau detection, the archive, and meta-strategy.
+
+        Records the validation score, archives the cycle as a quality-diversity
+        variant, and on a detected plateau emits a falsifiable meta-strategy
+        proposal plus cross-pollination candidates. Never fatal.
+        """
+        if not _CEILING_AVAILABLE:
+            return {}
+        report: Dict[str, Any] = {"available": True}
+        score = max(0.0, min(1.0, float(getattr(metrics, "system_mastery", 0.0))))
+        try:
+            if self.curiosity is not None and hasattr(
+                self.curiosity, "record_validation"
+            ):
+                state = self.curiosity.record_validation(score)
+            elif self._plateau_detector is not None:
+                state = self._plateau_detector.record(score)
+            else:
+                state = {"plateau": False, "mode": "exploit"}
+        except Exception as exc:
+            state = {"error": f"{type(exc).__name__}: {exc}"}
+        report["plateau"] = state
+        explore = bool(state.get("plateau"))
+        self._search_allocation = {
+            "structural_rewrite_share": 0.8 if explore else 0.2,
+            "local_tweak_share": 0.2 if explore else 0.8,
+            "mode": "explore" if explore else "exploit",
+        }
+        report["search_allocation"] = dict(self._search_allocation)
+
+        if self.stepping_stones is not None:
+            try:
+                descriptors, mechanisms = self._cycle_variant_descriptors(
+                    metrics, details
+                )
+                archived = self.stepping_stones.insert(
+                    source=(
+                        f"cycle:{self.current_cycle}:{getattr(metrics, 'completed_at', '')}"
+                    ),
+                    score=score,
+                    descriptors=descriptors,
+                    mechanisms=mechanisms,
+                )
+                report["archive"] = {
+                    "status": archived.get("status"),
+                    "id": archived.get("id"),
+                    "niche": archived.get("niche"),
+                    "stats": self.stepping_stones.stats(),
+                }
+            except Exception as exc:
+                report["archive"] = {"error": f"{type(exc).__name__}: {exc}"}
+
+        if bool(state.get("plateau")):
+            try:
+                report["meta_strategy"] = v2_meta.propose(
+                    state,
+                    seed=self.current_cycle,
+                    cycle=self.current_cycle,
+                    best_score=float(state.get("best") or 0.0),
+                ).to_dict()
+            except Exception as exc:
+                report["meta_strategy"] = {"error": f"{type(exc).__name__}: {exc}"}
+        if explore or (self.current_cycle > 0 and self.current_cycle % 6 == 0):
+            try:
+                if self.stepping_stones is not None:
+                    report["cross_pollination"] = (
+                        self.stepping_stones.cross_pollinate(limit=2)
+                    )
+            except Exception as exc:
+                report["cross_pollination"] = {"error": f"{type(exc).__name__}: {exc}"}
+
+        self._ceiling_last = report
+        details["autonomy_ceiling"] = report
+        return report
+
+    def _package_pending_leap(
+        self, hypotheses: List[Dict[str, Any]]
+    ) -> Optional[Dict[str, Any]]:
+        """Package the first boundary-crossing hypothesis into the quarantine."""
+        if not _CEILING_AVAILABLE or v2_leaps is None or not hypotheses:
+            return None
+        for hypothesis in hypotheses:
+            if not isinstance(hypothesis, dict):
+                continue
+            metadata = hypothesis.get("metadata") or {}
+            text = " ".join(
+                str(part)
+                for part in (
+                    hypothesis.get("statement"),
+                    metadata.get("hypothesis"),
+                    metadata.get("expected_mechanism"),
+                    metadata.get("falsification_test"),
+                )
+                if part
+            )
+            confidence = float(hypothesis.get("score") or 0.0)
+            decision = v2_leaps.detect(text, confidence)
+            if not decision.triggered:
+                continue
+            statement = str(
+                metadata.get("hypothesis") or hypothesis.get("statement") or text
+            )
+            derivation = (
+                f"Sandbox-only evidence for hypothesis '{statement[:200]}'. "
+                f"Observed confidence {confidence:.3f}; expected free energy "
+                f"{float(hypothesis.get('free_energy') or 0.0):.3f}. "
+                "No physical measurement has been performed; this dossier "
+                "records the prediction and the human-executable protocol."
+            )
+            try:
+                packaged = v2_leaps.package_dossier(
+                    root=self.workspace_root,
+                    statement=statement,
+                    expected_mechanism=str(
+                        metadata.get("expected_mechanism") or statement
+                    ),
+                    derivation=derivation,
+                    falsification_criteria=str(
+                        metadata.get("falsification_test")
+                        or "Held-out generalization must improve with no invariant regressions."
+                    ),
+                    protocol=v2_leaps.render_protocol(statement, decision.kind),
+                    kind=decision.kind,
+                    confidence=confidence,
+                )
+            except Exception as exc:
+                return {
+                    "status": "error",
+                    "error": f"{type(exc).__name__}: {exc}",
+                    "decision": decision.to_dict(),
+                }
+            return {
+                "status": packaged.get("status"),
+                "folder": packaged.get("folder"),
+                "path": packaged.get("path"),
+                "sha256": packaged.get("sha256"),
+                "kind": decision.kind,
+                "decision": decision.to_dict(),
+            }
+        return None
 
     def _syntax_cache_lookup(self, py_file: Path) -> Optional[Tuple[bool, str]]:
         """Return a cached syntax result when mtime+size are unchanged."""
@@ -1100,6 +1334,12 @@ class AutomationKernel:
                     "hypotheses": len(tick.get("hypotheses") or []),
                     "proposals": proposals,
                 }
+                pending_leap = self._package_pending_leap(
+                    tick.get("hypotheses") or []
+                )
+                if pending_leap:
+                    telemetry["pending_leap"] = pending_leap
+                    cycle_details["pending_leap"] = pending_leap
                 fusion_components["curiosity_reward"] = float(
                     tick.get("intrinsic_reward", 0.0)
                 )
@@ -1797,6 +2037,10 @@ class AutomationKernel:
             details=details,
         )
         self.cycle_history.append(metrics)
+        try:
+            self._record_autonomy_ceiling(metrics, details)
+        except Exception as exc:  # pragma: no cover - ceiling must never be fatal
+            logger.warning(f"Autonomy-ceiling bookkeeping failed: {exc}")
         self.last_cycle_telemetry = self._finish_cycle_recorder(success, details)
         if self.extensions_enabled:
             try:

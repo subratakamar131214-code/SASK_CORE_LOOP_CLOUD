@@ -19,6 +19,10 @@ Module map (see ``docs/V2_AUTONOMY.md``):
 - ``supervisor``  out-of-band watchdog process (heartbeat, limits, rollback)
 - ``evidence``    filing-ready quarantine evidence bundles
 - ``hud``         read-only observer digest server
+- ``qd_archive``  quality-diversity stepping-stone archive (MAP-Elites)
+- ``meta_strategy`` plateau detection, self-edit pipeline, immutability guard
+- ``falsification`` isolated sandbox and held-out generalization gate
+- ``leaps``       physical/rubric escalation dossiers in ``ip_quarantine``
 """
 
 from __future__ import annotations

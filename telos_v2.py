@@ -337,6 +337,8 @@ class EpistemicCuriosityEngine:
         hypothesis_limit: int = 256,
         trace_limit: int = 256,
         min_proposal_score: float = 0.45,
+        plateau_window: int = 5,
+        plateau_min_improvement: float = 0.01,
     ) -> None:
         self.goal_engine = goal_engine
         self.stream = stream
@@ -370,6 +372,16 @@ class EpistemicCuriosityEngine:
         self._background: Optional[threading.Thread] = None
         self._background_stop = threading.Event()
         self._rng = random.Random(self.seed)
+        self._plateau: Optional[Any] = None
+        try:
+            from sask_v2.meta_strategy import PlateauDetector
+
+            self._plateau = PlateauDetector(
+                window=plateau_window,
+                min_improvement=plateau_min_improvement,
+            )
+        except Exception:  # optional outer-ring capability
+            self._plateau = None
         self._load()
 
     # ------------------------------------------------------------------
@@ -591,6 +603,18 @@ class EpistemicCuriosityEngine:
                 "template_index": template_index,
                 "belief_variance": round(variance, 6),
                 "expected_free_energy": round(free_energy, 6),
+                "hypothesis": (
+                    f"If {statement[:160]} then the {domain} posterior mean "
+                    "will move measurably toward the new evidence."
+                ),
+                "expected_mechanism": (
+                    f"{domain} variance {variance:.3f} contracts while the "
+                    "expected information gain stays above the free-energy floor."
+                ),
+                "falsification_test": (
+                    f"Reject if the held-out {domain} score does not improve by "
+                    "at least 0.02 with zero invariant regressions."
+                ),
             },
         )
 
@@ -885,9 +909,36 @@ class EpistemicCuriosityEngine:
                 ),
                 6,
             ),
+            "plateau": self._plateau.state() if self._plateau is not None else None,
         }
         self.save()
         return result
+
+    def record_validation(self, score: float) -> Dict[str, Any]:
+        """Feed one validation score into the plateau detector."""
+        if self._plateau is None:
+            return {"plateau": False, "mode": "exploit", "unavailable": True}
+        return self._plateau.record(score)
+
+    def strategy_recommendation(self) -> Dict[str, Any]:
+        """Current exploit/explore allocation recommended by the detector."""
+        if self._plateau is None:
+            return {"plateau": False, "mode": "exploit", "unavailable": True}
+        return self._plateau.recommendation()
+
+    def propose_meta_strategy(self, *, cycle: int = 0) -> Dict[str, Any]:
+        """Emit a falsifiable meta-strategy proposal when gains flatten."""
+        if self._plateau is None:
+            return {}
+        from sask_v2.meta_strategy import propose
+
+        state = self._plateau.state()
+        return propose(
+            state,
+            seed=self.seed,
+            cycle=int(cycle),
+            best_score=float(state.get("best") or 0.0),
+        ).to_dict()
 
     def start_background(
         self,

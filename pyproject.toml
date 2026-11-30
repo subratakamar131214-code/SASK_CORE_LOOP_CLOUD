@@ -38,3 +38,7 @@ py-modules = [
     "sask_ui_server",
     "ui_evolver",
 ]
+
+[tool.setuptools.packages.find]
+include = ["sask_v2*"]
+namespaces = false
