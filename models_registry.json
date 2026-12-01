@@ -1,0 +1,80 @@
+{
+  "schema": 1,
+  "version": "2026.12",
+  "updated_at": "2026-12-01T00:00:00Z",
+  "defaults": {
+    "reasoning_timeout_seconds": 45.0,
+    "code_timeout_seconds": 90.0,
+    "evaluation_timeout_seconds": 30.0,
+    "provider_timeout_seconds": 60.0,
+    "total_timeout_seconds": 120.0
+  },
+  "providers": [
+    {
+      "name": "deepseek-free",
+      "kind": "cloud",
+      "type": "openai_compat",
+      "model": "deepseek-chat",
+      "base_url": "https://api.deepseek.com/v1",
+      "api_key_env": "DEEPSEEK_API_KEY",
+      "priority": 90,
+      "enabled": true,
+      "capabilities": ["reasoning", "code"]
+    },
+    {
+      "name": "qwen-free",
+      "kind": "cloud",
+      "type": "openai_compat",
+      "model": "qwen-plus",
+      "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+      "api_key_env": "DASHSCOPE_API_KEY",
+      "priority": 88,
+      "enabled": true,
+      "capabilities": ["reasoning", "code", "evaluation"]
+    },
+    {
+      "name": "glm-free",
+      "kind": "cloud",
+      "type": "openai_compat",
+      "model": "glm-4-flash",
+      "base_url": "https://open.bigmodel.cn/api/paas/v4",
+      "api_key_env": "ZHIPU_API_KEY",
+      "priority": 86,
+      "enabled": true,
+      "capabilities": ["reasoning", "evaluation"]
+    },
+    {
+      "name": "kimi-free",
+      "kind": "cloud",
+      "type": "openai_compat",
+      "model": "moonshot-v1-8k",
+      "base_url": "https://api.moonshot.cn/v1",
+      "api_key_env": "MOONSHOT_API_KEY",
+      "priority": 84,
+      "enabled": true,
+      "capabilities": ["reasoning", "code"]
+    },
+    {
+      "name": "ollama-local",
+      "kind": "local",
+      "type": "ollama",
+      "model": "gemma4:latest",
+      "base_url": "http://127.0.0.1:11434",
+      "api_key_env": "",
+      "priority": 50,
+      "enabled": true,
+      "capabilities": ["reasoning", "code", "evaluation"]
+    },
+    {
+      "name": "llamacpp-local",
+      "kind": "local",
+      "type": "openai_compat",
+      "model": "qwen2.5-coder-7b-instruct-q4_k_m",
+      "base_url": "http://127.0.0.1:8080/v1",
+      "api_key_env": "",
+      "priority": 45,
+      "enabled": true,
+      "capabilities": ["code"]
+    }
+  ]
+}

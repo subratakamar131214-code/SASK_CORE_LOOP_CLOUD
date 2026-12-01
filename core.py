@@ -133,6 +133,26 @@ except Exception:  # pragma: no cover - ceiling must never block the kernel
     v2_archive = None  # type: ignore[assignment]
     _CEILING_AVAILABLE = False
 
+# Model-agnostic provider orchestration (declarative registry, hot-swap,
+# keyless local fallback) and zero-auth open scientific feeds. Both are
+# outer-ring modules that degrade to no-ops when absent, so the sealed v1
+# kernel and its verification gate are unaffected.
+try:
+    from sask_v2.model_orchestrator import ModelOrchestrator  # type: ignore[import]
+
+    _MODEL_ORCH_AVAILABLE = True
+except Exception:  # pragma: no cover - orchestration must never block the kernel
+    ModelOrchestrator = None  # type: ignore[assignment]
+    _MODEL_ORCH_AVAILABLE = False
+
+try:
+    from sensors import OpenFeedClient  # type: ignore[import]
+
+    _SENSORS_AVAILABLE = True
+except Exception:  # pragma: no cover - sensors must never block the kernel
+    OpenFeedClient = None  # type: ignore[assignment]
+    _SENSORS_AVAILABLE = False
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
@@ -347,6 +367,22 @@ class AutomationKernel:
                 logger.warning(f"Scale orchestrator initialization failed: {exc}")
                 self.scale = None
 
+        # Registry-driven model routing and open physical-science telemetry.
+        self.model_orchestrator: Optional[Any] = None
+        if _MODEL_ORCH_AVAILABLE:
+            try:
+                self.model_orchestrator = ModelOrchestrator(root=self.workspace_root)
+            except Exception as exc:
+                logger.warning(f"Model orchestrator initialization failed: {exc}")
+                self.model_orchestrator = None
+        self.sensor_feeds: Optional[Any] = None
+        if _SENSORS_AVAILABLE:
+            try:
+                self.sensor_feeds = OpenFeedClient(root=self.workspace_root)
+            except Exception as exc:
+                logger.warning(f"Open feed client initialization failed: {exc}")
+                self.sensor_feeds = None
+
         self.telos = self._build_pipeline_engine()
 
         # Equivalence saturation engine (e-graph superposition)
@@ -447,6 +483,8 @@ class AutomationKernel:
             "manifold_bridge": self.manifold,
             "devil_advocate": self.devil,
             "egraph": self.egraph,
+            "model_orchestrator": self.model_orchestrator,
+            "sensor_feeds": self.sensor_feeds,
         }
         for name, engine in mapping.items():
             if engine is None:
@@ -467,6 +505,7 @@ class AutomationKernel:
             "devil",
             "egraph",
             "stepping_stones",
+            "model_orchestrator",
         ):
             engine = getattr(self, name, None)
             if engine is None or not hasattr(engine, "save"):
@@ -2041,6 +2080,13 @@ class AutomationKernel:
             self._record_autonomy_ceiling(metrics, details)
         except Exception as exc:  # pragma: no cover - ceiling must never be fatal
             logger.warning(f"Autonomy-ceiling bookkeeping failed: {exc}")
+        try:
+            if self.model_orchestrator is not None:
+                details["model_orchestrator"] = self.model_orchestrator.get_telemetry()
+            if self.sensor_feeds is not None:
+                details["sensor_feeds"] = self.sensor_feeds.get_telemetry()
+        except Exception as exc:  # pragma: no cover - provider/sensor status is advisory
+            logger.warning(f"Provider/sensor telemetry failed: {exc}")
         self.last_cycle_telemetry = self._finish_cycle_recorder(success, details)
         if self.extensions_enabled:
             try:

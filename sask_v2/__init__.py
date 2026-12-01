@@ -16,6 +16,7 @@ Module map (see ``docs/V2_AUTONOMY.md``):
 - ``repair``      crash-to-patch synthesis, blacklisting, gated rollback
 - ``feeds``       read-only allowlisted empirical ingestion
 - ``compute``     portfolio budgeting and provider failover mesh
+- ``model_orchestrator`` declarative model registry, hot-swap, keyless local fallback
 - ``supervisor``  out-of-band watchdog process (heartbeat, limits, rollback)
 - ``evidence``    filing-ready quarantine evidence bundles
 - ``hud``         read-only observer digest server
