@@ -721,3 +721,86 @@ class MetaStrategyEditor:
         if staged.get("status") != "staged":
             return {"stage": staged, "commit": None}
         return {"stage": staged, "commit": pipeline.commit()}
+
+
+class EngineeringMethodSearch:
+    """Facade over the fiction-to-engineering compiler and ``[SIM-RULE]`` checks.
+
+    A concept becomes ranked, falsifiable engineering pathways; each method's
+    deterministic software-simulation check is executed in-process. Plans that
+    need a physical experiment or a locked-rule redefinition are routed into
+    ``ip_quarantine/pending_leaps`` for human review; nothing here edits
+    ``verify.py`` or the sealed benchmark harnesses.
+    """
+
+    @staticmethod
+    def _compiler():
+        from compiler import FictionToEngineeringCompiler  # type: ignore[import]
+
+        return FictionToEngineeringCompiler()
+
+    @classmethod
+    def analyze(cls, concept: str, **kwargs: Any) -> Dict[str, Any]:
+        return cls._compiler().analyze(concept, **kwargs)
+
+    @classmethod
+    def verify_method(
+        cls,
+        method: Dict[str, Any],
+        *,
+        seed: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Execute the deterministic ``[SIM-RULE]`` probe attached to a method."""
+        from sim_world import deterministic_probe  # type: ignore[import]
+
+        sim_check = method.get("sim_check") or {}
+        probe_seed = int(
+            seed if seed is not None else sim_check.get("seed", 0)
+        )
+        probe = deterministic_probe(
+            seed=probe_seed,
+            steps=int(sim_check.get("steps", 6)),
+            dt=sim_check.get("dt", 0.5),
+        )
+        return {
+            "method_id": method.get("id"),
+            "kind": method.get("kind"),
+            "ok": bool(probe.get("ok")),
+            "provenance": probe.get("provenance"),
+            "claims_physical_reality": probe.get("claims_physical_reality"),
+            "deterministic": probe.get("deterministic"),
+            "digest": probe.get("digest"),
+            "replay_digest": probe.get("replay_digest"),
+            "failure_count": len(probe.get("failures") or []),
+        }
+
+    @classmethod
+    def analyze_and_verify(
+        cls, concept: str, **kwargs: Any
+    ) -> Dict[str, Any]:
+        """Analyze a concept and run every method's simulation check."""
+        plan = cls.analyze(concept, **kwargs)
+        verifications = [
+            cls.verify_method(method) for method in plan.get("methods") or []
+        ]
+        plan["sim_verifications"] = verifications
+        plan["sim_ok"] = (
+            all(item.get("ok") for item in verifications)
+            if verifications
+            else True
+        )
+        return plan
+
+    @classmethod
+    def gate_and_route(
+        cls,
+        plan: Dict[str, Any],
+        *,
+        root: Union[str, Path],
+        confidence: float = 0.8,
+        now: Any = None,
+    ) -> Dict[str, Any]:
+        """Route a physical/rubric plan into quarantine; no-op otherwise."""
+        return cls._compiler().route_plan(
+            plan, root=root, confidence=confidence, now=now
+        )

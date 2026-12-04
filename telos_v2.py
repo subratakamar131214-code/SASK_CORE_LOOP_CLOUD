@@ -43,6 +43,24 @@ except Exception:  # pragma: no cover - telos is a hard dependency in practice
     GoalPriority = None  # type: ignore[assignment]
     _TELOS_AVAILABLE = False
 
+try:  # Software-only simulated worlds (deterministic [SIM-RULE] engine)
+    from sim_world import SIM_RULE as _SIM_RULE
+    from sim_world import SimWorld
+
+    _SIM_WORLD_AVAILABLE = True
+except Exception:  # pragma: no cover - optional outer-ring capability
+    SimWorld = Any  # type: ignore[assignment,misc]
+    _SIM_RULE = "[SIM-RULE]"
+    _SIM_WORLD_AVAILABLE = False
+
+try:  # Fictional-concept -> bounded engineering-method compiler
+    from compiler import FictionToEngineeringCompiler  # type: ignore[import-not-found]
+
+    _ENGINEERING_AVAILABLE = True
+except Exception:  # pragma: no cover - optional outer-ring capability
+    FictionToEngineeringCompiler = Any  # type: ignore[assignment,misc]
+    _ENGINEERING_AVAILABLE = False
+
 
 _EPSILON = 1e-9
 _MIN_VARIANCE = 1e-6
@@ -382,6 +400,15 @@ class EpistemicCuriosityEngine:
             )
         except Exception:  # optional outer-ring capability
             self._plateau = None
+
+        # Software-only simulation + fiction-to-engineering bridge. Both are
+        # additive: the core curiosity loop works identically when absent.
+        self.engineering_compiler: Optional[Any] = (
+            FictionToEngineeringCompiler() if _ENGINEERING_AVAILABLE else None
+        )
+        self._sim_runs = 0
+        self._sim_failures = 0
+        self._plans = 0
         self._load()
 
     # ------------------------------------------------------------------
@@ -885,6 +912,32 @@ class EpistemicCuriosityEngine:
         hypotheses = self.generate_hypotheses(count=max(1, int(generate)))
         proposals = self.propose_goals(limit=max(0, int(propose_limit)))
 
+        # Additive software-only probes: simulate the top hypothesis in a
+        # [SIM-RULE] world and decompose its statement into bounded engineering
+        # methods. Neither probe writes to disk or claims physical reality.
+        sim_probe: Optional[Dict[str, Any]] = None
+        engineering: Optional[Dict[str, Any]] = None
+        if hypotheses:
+            top = hypotheses[0]
+            if _SIM_WORLD_AVAILABLE:
+                try:
+                    sim_probe = self.simulate_hypothesis(top)
+                except Exception as exc:  # pragma: no cover - advisory probe
+                    sim_probe = {
+                        "available": True,
+                        "engine": "sim_world",
+                        "error": f"{type(exc).__name__}: {exc}",
+                    }
+            if self.engineering_compiler is not None:
+                try:
+                    engineering = self.analyze_concept(top.statement)
+                except Exception as exc:  # pragma: no cover - advisory probe
+                    engineering = {
+                        "available": True,
+                        "engine": "fiction_to_engineering",
+                        "error": f"{type(exc).__name__}: {exc}",
+                    }
+
         result = {
             "tick": self._ticks,
             "observations": observed,
@@ -910,9 +963,176 @@ class EpistemicCuriosityEngine:
                 6,
             ),
             "plateau": self._plateau.state() if self._plateau is not None else None,
+            "sim_probe": sim_probe,
+            "engineering": engineering,
         }
         self.save()
         return result
+
+    # ------------------------------------------------------------------
+    # Software-only simulation and fiction-to-engineering bridge
+    # ------------------------------------------------------------------
+
+    def simulate_hypothesis(
+        self,
+        hypothesis: Any,
+        *,
+        seed: Optional[int] = None,
+        steps: int = 8,
+        dt: float = 0.5,
+    ) -> Dict[str, Any]:
+        """Execute a seeded ``[SIM-RULE]`` world derived from a hypothesis.
+
+        The world is purely software: every variable, rule, and trace is labeled
+        ``[SIM-RULE]`` and ``claims_physical_reality`` is always ``False``.
+        Identical hypothesis text, seed, and step count reproduce the same
+        trajectory digest.
+        """
+        if not _SIM_WORLD_AVAILABLE or SimWorld is None:
+            return {
+                "available": False,
+                "engine": "sim_world",
+                "reason": "sim_world_unavailable",
+            }
+        data = (
+            hypothesis.to_dict()
+            if hasattr(hypothesis, "to_dict")
+            else dict(hypothesis or {})
+        )
+        statement = str(data.get("statement") or "curiosity probe")
+        if seed is None:
+            seed = int(
+                hashlib.sha256(
+                    f"hypothesis|{statement}".encode("utf-8")
+                ).hexdigest()[:8],
+                16,
+            )
+        seed = int(seed)
+        novelty = _clamp(float(data.get("novelty", 0.5)), 0.0, 1.0)
+        information = _clamp(
+            float(data.get("expected_information_gain", 0.5)), 0.0, 1.0
+        )
+        surprise = _clamp(float(data.get("surprise_potential", 0.5)), 0.0, 1.0)
+
+        world = SimWorld(seed=seed, name="hypothesis-probe")
+        world.define_variable(
+            "signal", novelty, kind="float", description="virtual novelty signal"
+        )
+        world.define_variable(
+            "information",
+            information,
+            kind="float",
+            description="information-gain reservoir",
+        )
+        world.define_variable(
+            "surprise", surprise, kind="float", description="surprise potential"
+        )
+
+        def relax(state: Dict[str, Any], context: Any) -> None:
+            rate = 0.35 * float(context.dt)
+            delta = float(state["information"]) - float(state["signal"])
+            state["signal"] = _clamp(
+                float(state["signal"]) + delta * rate, 0.0, 1.0
+            )
+            state["surprise"] = _clamp(
+                float(state["surprise"]) * (1.0 - 0.2 * float(context.dt)),
+                0.0,
+                1.0,
+            )
+
+        world.add_rule(
+            "information_relaxation",
+            relax,
+            priority=10,
+            description="virtual information-seeking dynamic",
+        )
+        world.add_assertion(
+            "state_bounded",
+            lambda state: all(
+                0.0 <= float(state[key]) <= 1.0
+                for key in ("signal", "information", "surprise")
+            ),
+            "all virtual signals stay within [0, 1]",
+        )
+        world.add_assertion(
+            "state_finite",
+            lambda state: all(math.isfinite(float(value)) for value in state.values()),
+            "all virtual signals remain finite",
+        )
+        world.run(int(steps), float(dt))
+        failures = world.failures()
+        with self._lock:
+            self._sim_runs += 1
+            self._sim_failures += len(failures)
+        return {
+            "available": True,
+            "engine": "sim_world",
+            "mode": "software_simulation",
+            "provenance": _SIM_RULE,
+            "claims_physical_reality": False,
+            "seed": seed,
+            "steps": int(steps),
+            "dt": float(dt),
+            "state": world.state_values(),
+            "state_hash": world.state_hash(),
+            "trajectory_digest": world.trajectory_digest(),
+            "failure_count": len(failures),
+            "failures": failures[:4],
+        }
+
+    def analyze_concept(
+        self,
+        concept: str,
+        *,
+        budgets: Optional[Dict[str, Any]] = None,
+        seed: Optional[int] = None,
+        include_plan: bool = False,
+    ) -> Dict[str, Any]:
+        """Decompose a concept into bounded, ranked engineering methods.
+
+        Side-effect free apart from a counter. Set ``include_plan=True`` to
+        receive the full plan needed for quarantine routing.
+        """
+        if self.engineering_compiler is None:
+            return {
+                "available": False,
+                "engine": "fiction_to_engineering",
+                "reason": "compiler_unavailable",
+            }
+        try:
+            plan = self.engineering_compiler.analyze(
+                concept, budgets=budgets, seed=seed
+            )
+        except Exception as exc:
+            return {
+                "available": True,
+                "engine": "fiction_to_engineering",
+                "error": f"{type(exc).__name__}: {exc}",
+            }
+        summary = {
+            "available": True,
+            "engine": "fiction_to_engineering",
+            "concept": plan.get("concept"),
+            "domain": plan.get("domain"),
+            "functional_goal": plan.get("functional_goal"),
+            "constraint_ids": [
+                row.get("id") for row in plan.get("constraints") or []
+            ],
+            "method_count": len(plan.get("methods") or []),
+            "method_kinds": [
+                row.get("kind") for row in plan.get("methods") or []
+            ],
+            "recommended": plan.get("recommended"),
+            "recommended_kind": plan.get("recommended_kind"),
+            "quarantine_required": bool(plan.get("quarantine_required")),
+            "quarantine_kind": plan.get("quarantine_kind"),
+            "plan_digest": plan.get("plan_digest"),
+        }
+        with self._lock:
+            self._plans += 1
+        if include_plan:
+            summary["plan"] = plan
+        return summary
 
     def record_validation(self, score: float) -> Dict[str, Any]:
         """Feed one validation score into the plateau detector."""
@@ -1026,6 +1246,16 @@ class EpistemicCuriosityEngine:
                     6,
                 ),
                 "background_running": self.background_running,
+                "sim_world_available": _SIM_WORLD_AVAILABLE,
+                "engineering_available": _ENGINEERING_AVAILABLE,
+                "sim_runs": self._sim_runs,
+                "sim_failures": self._sim_failures,
+                "engineering_plans": self._plans,
+                "engineering": (
+                    self.engineering_compiler.get_telemetry()
+                    if self.engineering_compiler is not None
+                    else None
+                ),
                 "beliefs": beliefs,
                 "top_hypotheses": [item.to_dict() for item in top],
                 "recent_observations": list(self._trace[-5:]),
@@ -1047,6 +1277,9 @@ class EpistemicCuriosityEngine:
                 "last_reward": self._last_reward,
                 "total_surprise": self._total_surprise,
                 "total_information_gain": self._total_information_gain,
+                "sim_runs": self._sim_runs,
+                "sim_failures": self._sim_failures,
+                "plans": self._plans,
                 "beliefs": {
                     domain: belief.to_dict()
                     for domain, belief in self._beliefs.items()
@@ -1074,6 +1307,11 @@ class EpistemicCuriosityEngine:
                 self._total_information_gain,
                 float(data.get("total_information_gain", 0.0)),
             )
+            self._sim_runs = max(self._sim_runs, int(data.get("sim_runs", 0)))
+            self._sim_failures = max(
+                self._sim_failures, int(data.get("sim_failures", 0))
+            )
+            self._plans = max(self._plans, int(data.get("plans", 0)))
             for domain, payload in (data.get("beliefs") or {}).items():
                 if isinstance(payload, dict):
                     payload.setdefault("domain", domain)

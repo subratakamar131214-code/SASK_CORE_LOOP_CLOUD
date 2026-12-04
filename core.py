@@ -153,6 +153,23 @@ except Exception:  # pragma: no cover - sensors must never block the kernel
     OpenFeedClient = None  # type: ignore[assignment]
     _SENSORS_AVAILABLE = False
 
+# Software-only simulated worlds and the fiction-to-engineering compiler. Both
+# are outer-ring capabilities surfaced through the curiosity engine; the flags
+# here drive honest telemetry and never gate the sealed v1 kernel.
+try:
+    import sim_world  # type: ignore[import]  # noqa: F401
+
+    _SIM_WORLD_AVAILABLE = True
+except Exception:  # pragma: no cover - optional outer-ring capability
+    _SIM_WORLD_AVAILABLE = False
+
+try:
+    import compiler  # type: ignore[import]  # noqa: F401
+
+    _ENGINEERING_AVAILABLE = True
+except Exception:  # pragma: no cover - optional outer-ring capability
+    _ENGINEERING_AVAILABLE = False
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
@@ -485,6 +502,11 @@ class AutomationKernel:
             "egraph": self.egraph,
             "model_orchestrator": self.model_orchestrator,
             "sensor_feeds": self.sensor_feeds,
+            "fiction_to_engineering": (
+                getattr(self.curiosity, "engineering_compiler", None)
+                if self.curiosity is not None
+                else None
+            ),
         }
         for name, engine in mapping.items():
             if engine is None:
@@ -763,6 +785,45 @@ class AutomationKernel:
                 "decision": decision.to_dict(),
             }
         return None
+
+    def _route_engineering_leap(
+        self, engineering: Dict[str, Any]
+    ) -> Optional[Dict[str, Any]]:
+        """Quarantine a compiler plan that needs a physical or rubric review.
+
+        The compiler is the single owner of quarantine routing; this bridge only
+        re-derives the deterministic plan and hands it to ``route_plan``. The
+        locked ``verify.py`` and benchmark harnesses are never touched.
+        """
+        if not isinstance(engineering, dict) or not engineering.get(
+            "quarantine_required"
+        ):
+            return None
+        curiosity = getattr(self, "curiosity", None)
+        compiler_engine = (
+            getattr(curiosity, "engineering_compiler", None)
+            if curiosity is not None
+            else None
+        )
+        concept = engineering.get("concept")
+        if compiler_engine is None or not concept:
+            return None
+        try:
+            full = curiosity.analyze_concept(concept, include_plan=True)
+            plan = full.get("plan") if isinstance(full, dict) else None
+            if not plan:
+                return None
+            record = compiler_engine.route_plan(plan, root=self.workspace_root)
+        except Exception as exc:
+            return {"status": "error", "error": f"{type(exc).__name__}: {exc}"}
+        return {
+            "status": record.get("status"),
+            "kind": record.get("kind"),
+            "folder": record.get("folder"),
+            "path": record.get("path"),
+            "sha256": record.get("sha256"),
+            "plan_digest": record.get("plan_digest"),
+        }
 
     def _syntax_cache_lookup(self, py_file: Path) -> Optional[Tuple[bool, str]]:
         """Return a cached syntax result when mtime+size are unchanged."""
@@ -1372,13 +1433,28 @@ class AutomationKernel:
                     "tick": tick.get("tick"),
                     "hypotheses": len(tick.get("hypotheses") or []),
                     "proposals": proposals,
+                    "sim_probe": tick.get("sim_probe"),
+                    "engineering": tick.get("engineering"),
                 }
+                if tick.get("sim_probe"):
+                    telemetry["sim_probe"] = tick.get("sim_probe")
+                if tick.get("engineering"):
+                    telemetry["engineering"] = tick.get("engineering")
                 pending_leap = self._package_pending_leap(
                     tick.get("hypotheses") or []
                 )
                 if pending_leap:
                     telemetry["pending_leap"] = pending_leap
                     cycle_details["pending_leap"] = pending_leap
+                elif tick.get("engineering") and tick["engineering"].get(
+                    "quarantine_required"
+                ):
+                    engineering_leap = self._route_engineering_leap(
+                        tick["engineering"]
+                    )
+                    if engineering_leap:
+                        telemetry["engineering_leap"] = engineering_leap
+                        cycle_details["engineering_leap"] = engineering_leap
                 fusion_components["curiosity_reward"] = float(
                     tick.get("intrinsic_reward", 0.0)
                 )
@@ -2085,6 +2161,13 @@ class AutomationKernel:
                 details["model_orchestrator"] = self.model_orchestrator.get_telemetry()
             if self.sensor_feeds is not None:
                 details["sensor_feeds"] = self.sensor_feeds.get_telemetry()
+            compiler_engine = (
+                getattr(self.curiosity, "engineering_compiler", None)
+                if self.curiosity is not None
+                else None
+            )
+            if compiler_engine is not None:
+                details["fiction_to_engineering"] = compiler_engine.get_telemetry()
         except Exception as exc:  # pragma: no cover - provider/sensor status is advisory
             logger.warning(f"Provider/sensor telemetry failed: {exc}")
         self.last_cycle_telemetry = self._finish_cycle_recorder(success, details)
