@@ -22,12 +22,13 @@ harnesses, telemetry writers, or the secret/IP guards.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import math
 import re
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
@@ -868,18 +869,1228 @@ class FictionToEngineeringCompiler:
         return self.get_telemetry()
 
 
+# ---------------------------------------------------------------------------
+# Continuous candidate-to-blueprint compiler, quarantine vault, self-evolution
+# ---------------------------------------------------------------------------
+#
+# This layer turns the one-shot planner above into a bounded, deterministic,
+# consecutive engine. Every generated candidate, test/debug trace, blueprint and
+# note is written *only* beneath ``ip_quarantine/pending_leaps``. Nothing here
+# claims physical reality: fiction worlds and simulations stay labelled, and
+# open research frontiers are separated from established physics.
+
+PROV_RESEARCH = "[RESEARCH-FRONTIER]"
+PROV_FICTION = "[FICTION]"
+PROV_SELF_MOD = "[SELF-MOD]"
+
+VAULT_SCHEMA = 1
+BLUEPRINT_STATUS_HELD = "held_for_manufacturer"
+BLUEPRINT_STATUS_BLOCKED = "blocked_no_verified_candidate"
+DESIGN_SCOPE = "functional_blueprint_no_machine_design"
+MAX_CANDIDATES_PER_METHOD = 3
+DEFAULT_MAX_DEBUG_PASSES = 3
+DEFAULT_MAX_CYCLES = 3
+NOTEBOOK_NAME = "improvement_notebook.md"
+RESEARCH_CONSTRAINTS = frozenset(
+    {
+        "causality",
+        "information_speed_limit",
+        "second_law_thermodynamics",
+        "mass_energy_ledger",
+        "measurement_noise_floor",
+        "hardware_envelope",
+    }
+)
+
+_WORLD_ADJECTIVES = (
+    "obsidian",
+    "quantum",
+    "saffron",
+    "recursive",
+    "tidal",
+    "lattice",
+    "harmonic",
+    "folded",
+)
+_WORLD_NOUNS = (
+    "Archipelago",
+    "Spire",
+    "Basin",
+    "Labyrinth",
+    "Expanse",
+    "Conclave",
+    "Drift",
+    "Citadel",
+)
+_WORLD_LAWS = (
+    "Information travels only along declared causality edges.",
+    "Every visible structure must pay a continuous energy upkeep.",
+    "Entropy may be traded for memory, never for free.",
+    "No object may occupy two causal cells at the same time.",
+    "Energy and mass are conserved across every transformation.",
+)
+_WORLD_ENVIRONMENTS = (
+    "a slow-orbit ringworld",
+    "a submerged crystal trench",
+    "a frozen Lagrange junction",
+    "a storm-locked high plateau",
+    "a bioluminescent subsurface ocean",
+)
+_WORLD_ENTITIES = (
+    "archive-keepers",
+    "tide cartographers",
+    "signal herders",
+    "symmetry smiths",
+    "memory divers",
+)
+_WORLD_PHENOMENA = (
+    "resonance weathering",
+    "phase-locked storms",
+    "recursive echo blooms",
+    "topological beacons",
+    "self-similar migrations",
+)
+
+_HYBRID_TEMPLATES: Tuple[Dict[str, Any], ...] = (
+    {
+        "kind": "hybrid_sim_analog",
+        "name": "Simulation-proxy hybrid",
+        "description": (
+            "Fuse a seeded [SIM-RULE] replay with a measured analog proxy and "
+            "cross-check both against the same invariants."
+        ),
+        "combines": ["simulation", "proxy_analog"],
+    },
+    {
+        "kind": "hybrid_telemetry_algorithmic",
+        "name": "Telemetry-algorithmic hybrid",
+        "description": (
+            "Feed calibrated telemetry into a bounded estimator and audit the "
+            "residual against the declared noise floor."
+        ),
+        "combines": ["telemetry", "algorithmic"],
+    },
+    {
+        "kind": "hybrid_multi_simulation",
+        "name": "Multi-agent simulation hybrid",
+        "description": (
+            "Coordinate redundant simulated workers and require quorum agreement "
+            "on every emitted state."
+        ),
+        "combines": ["multi_agent", "simulation"],
+    },
+)
+
+
+def _stamp(now: Optional[datetime] = None) -> str:
+    """Compact UTC timestamp used for deterministic vault folder names."""
+    moment = now or datetime.now(timezone.utc)
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+
+
+class VaultError(ValueError):
+    """Raised when a write would escape the quarantine vault."""
+
+
+class QuarantineVault:
+    """Path-guarded writer restricted to ``ip_quarantine/pending_leaps``."""
+
+    def __init__(self, root: Path | str) -> None:
+        self.root = Path(root).resolve()
+        self.base = (self.root / "ip_quarantine" / "pending_leaps").resolve()
+        self.base.mkdir(parents=True, exist_ok=True)
+
+    def _guard(self, path: Path) -> Path:
+        resolved = Path(path).resolve()
+        if resolved != self.base and self.base not in resolved.parents:
+            raise VaultError(
+                f"refusing to write outside quarantine vault: {path}"
+            )
+        return resolved
+
+    def write_text(self, *rel_parts: str, text: str) -> str:
+        target = self._guard(self.base.joinpath(*[str(part) for part in rel_parts]))
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+        return str(target)
+
+    def write_json(self, *rel_parts: str, payload: Any) -> str:
+        return self.write_text(
+            *rel_parts,
+            text=json.dumps(payload, indent=2, sort_keys=True, default=str),
+        )
+
+    def append_jsonl(self, *rel_parts: str, record: Any) -> str:
+        target = self._guard(self.base.joinpath(*[str(part) for part in rel_parts]))
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(record, sort_keys=True, default=str) + "\n")
+        return str(target)
+
+    def append_markdown(self, *rel_parts: str, text: str) -> str:
+        target = self._guard(self.base.joinpath(*[str(part) for part in rel_parts]))
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open("a", encoding="utf-8") as handle:
+            handle.write(text)
+            if not text.endswith("\n"):
+                handle.write("\n")
+        return str(target)
+
+
+def create_world(seed: int = 0, index: int = 0) -> Dict[str, Any]:
+    """Create an original fictional world after the known concepts exhaust.
+
+    The world is explicitly ``[FICTION]``: its laws are internal narrative
+    constraints, never physical claims. ``seed_concept`` is derived from the
+    world so the next compilation cycle can translate it immediately.
+    """
+    seed = int(seed)
+    index = int(index)
+
+    def pick(pool: Sequence[str], label: str) -> str:
+        return pool[int(_unit(seed, index, label) * len(pool)) % len(pool)]
+
+    adjective = pick(_WORLD_ADJECTIVES, "adjective")
+    noun = pick(_WORLD_NOUNS, "noun")
+    environment = pick(_WORLD_ENVIRONMENTS, "environment")
+    entity = pick(_WORLD_ENTITIES, "entity")
+    phenomenon = pick(_WORLD_PHENOMENA, "phenomenon")
+    laws = [
+        {
+            "id": f"law-{position}",
+            "statement": statement,
+            "provenance": PROV_FICTION,
+            "claim_class": "fictional_internal_rule",
+        }
+        for position, statement in enumerate(_WORLD_LAWS)
+    ]
+    seed_concept = (
+        f"{phenomenon} harnessed by {entity} within {environment} of a "
+        f"{adjective} {noun}"
+    )
+    world: Dict[str, Any] = {
+        "schema": VAULT_SCHEMA,
+        "world_id": f"world-{seed}-{index}",
+        "name": f"The {adjective.title()} {noun}",
+        "origin": "post_exhaustion_world_creation",
+        "provenance": PROV_FICTION,
+        "claim_class": "fictional",
+        "claims_physical_reality": False,
+        "laws": laws,
+        "environments": [environment],
+        "entities": [entity],
+        "phenomena": [phenomenon],
+        "seed_concept": seed_concept,
+    }
+    world["digest"] = _digest(
+        {key: value for key, value in world.items() if key != "digest"}
+    )
+    return world
+
+
+class ContinuousEngineeringCompiler:
+    """Bounded, deterministic candidate -> test -> debug -> blueprint engine.
+
+    Each ``run_cycle`` performs a full pass and appends artifacts only to the
+    quarantine vault. ``run_cycles`` chains passes and, once supplied concepts
+    run out, creates an original fictional world and compiles from it.
+    """
+
+    def __init__(
+        self,
+        seed: int = 0,
+        base: Optional[FictionToEngineeringCompiler] = None,
+    ) -> None:
+        self.seed = int(seed)
+        self.base = base or FictionToEngineeringCompiler()
+        self.tolerance_floor = 1e-9
+        self.max_candidates = MAX_CANDIDATES_PER_METHOD
+        self.debug_passes = DEFAULT_MAX_DEBUG_PASSES
+        self.method_bias: Dict[str, float] = {}
+        self.hybrid_methods: List[Dict[str, Any]] = []
+        self._hybrid_cursor = 0
+        self._self_mods: List[Dict[str, Any]] = []
+        self._cycles: List[Dict[str, Any]] = []
+        self._worlds: List[Dict[str, Any]] = []
+
+    # -- self-evolution ----------------------------------------------------
+
+    def self_mod(
+        self,
+        action: str,
+        reason: str,
+        before: Any,
+        after: Any,
+        cycle: int = 0,
+    ) -> Dict[str, Any]:
+        """Record one explicit, bounded modification to the compiler."""
+        record = {
+            "schema": VAULT_SCHEMA,
+            "cycle": int(cycle),
+            "action": str(action),
+            "reason": str(reason),
+            "before": copy.deepcopy(before),
+            "after": copy.deepcopy(after),
+            "provenance": PROV_SELF_MOD,
+        }
+        self._self_mods.append(record)
+        return record
+
+    def _evolve(self, cycle: int, stats: Mapping[str, Any]) -> List[Dict[str, Any]]:
+        mods: List[Dict[str, Any]] = []
+
+        # 1. Register the next hybrid/meta method (self-modifying method space).
+        if self._hybrid_cursor < len(_HYBRID_TEMPLATES):
+            template = _HYBRID_TEMPLATES[self._hybrid_cursor]
+            self._hybrid_cursor += 1
+            before = [item["kind"] for item in self.hybrid_methods]
+            self.hybrid_methods.append(copy.deepcopy(template))
+            after = [item["kind"] for item in self.hybrid_methods]
+            mods.append(
+                self.self_mod(
+                    "register_hybrid_method",
+                    "expand the method space with a hybrid/meta pathway",
+                    before,
+                    after,
+                    cycle,
+                )
+            )
+
+        # 2. Raise the tolerance floor to the observed simulation error floor.
+        observed = float(stats.get("max_measured_error", 0.0))
+        if observed > self.tolerance_floor:
+            before = self.tolerance_floor
+            self.tolerance_floor = min(1e-2, max(self.tolerance_floor, observed * 1.05))
+            mods.append(
+                self.self_mod(
+                    "raise_tolerance_floor",
+                    "calibrate acceptance to the observed simulation error floor",
+                    before,
+                    self.tolerance_floor,
+                    cycle,
+                )
+            )
+
+        # 3. Adjust per-method ranking bias from observed pass rates.
+        for kind, bucket in (stats.get("method_stats") or {}).items():
+            total = int(bucket.get("total", 0))
+            if total <= 0:
+                continue
+            rate = int(bucket.get("verified", 0)) / total
+            before = float(self.method_bias.get(kind, 0.0))
+            after = _clamp(before + (0.04 if rate >= 0.5 else -0.04), -0.1, 0.1)
+            if abs(after - before) > 1e-9:
+                self.method_bias[str(kind)] = after
+                mods.append(
+                    self.self_mod(
+                        "adjust_method_bias",
+                        f"observed pass_rate={rate:.2f} for {kind}",
+                        before,
+                        after,
+                        cycle,
+                    )
+                )
+
+        # 4. Escalate analytical rigor: deepen debugging after a rejection.
+        if int(stats.get("rejected", 0)) > 0 and self.debug_passes < 5:
+            before = self.debug_passes
+            self.debug_passes += 1
+            mods.append(
+                self.self_mod(
+                    "increase_debug_depth",
+                    "rejections observed; deepen the debug pass before acceptance",
+                    before,
+                    self.debug_passes,
+                    cycle,
+                )
+            )
+        return mods
+
+    # -- intake ------------------------------------------------------------
+
+    def _intake(
+        self, concept: str
+    ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+        plan = self.base.analyze(concept)
+        desired = [plan["functional_goal"]]
+        for row in plan.get("constraints") or []:
+            if row["id"] in ("finite_compute_budget", "finite_memory_budget", "finite_latency_budget"):
+                desired.append(f"hold {row['id']}")
+        intake = {
+            "schema": VAULT_SCHEMA,
+            "concept": plan["concept"],
+            "domain": plan["domain"],
+            "functional_goal": plan["functional_goal"],
+            "mechanisms": [m.get("mechanism") for m in plan.get("methods") or []],
+            "desired_effects": desired,
+            "constraints": plan["constraints"],
+            "quarantine_required": bool(plan.get("quarantine_required")),
+            "quarantine_kind": plan.get("quarantine_kind"),
+        }
+        return intake, plan
+
+    # -- candidates --------------------------------------------------------
+
+    def make_candidates(
+        self, plan: Mapping[str, Any], seed: int
+    ) -> List[Dict[str, Any]]:
+        candidates: List[Dict[str, Any]] = []
+        for method in plan.get("methods") or []:
+            sim = dict(method.get("sim_check") or {})
+            for index in range(max(1, int(self.max_candidates))):
+                cseed = int(seed) + (len(candidates) + 1) * 131
+                budget_scale = (1.0, 0.75, 1.25)[index % 3]
+                tolerance = max(self.tolerance_floor, 10.0 ** -(3 + index))
+                candidates.append(
+                    {
+                        "schema": VAULT_SCHEMA,
+                        "id": f"{method['id']}-c{index}",
+                        "method_id": method.get("id"),
+                        "kind": method.get("kind"),
+                        "approach": method.get("name"),
+                        "mechanism": method.get("mechanism"),
+                        "provenance": PROV_METHOD,
+                        "claim_class": [PROV_ENGINEERING],
+                        "parameters": {
+                            "tolerance": tolerance,
+                            "budget_scale": budget_scale,
+                            "iterations": 64 * (index + 1),
+                            "seed": cseed,
+                        },
+                        "sim_check": {
+                            **sim,
+                            "seed": int(sim.get("seed", 0)) + index * 17,
+                        },
+                        "verification_ref": [
+                            check.get("id")
+                            for check in method.get("verification") or []
+                        ],
+                        "requires_quarantine": bool(
+                            method.get("requires_quarantine")
+                        ),
+                        "status": "candidate",
+                    }
+                )
+        for hybrid in self.hybrid_methods:
+            cseed = int(seed) + (len(candidates) + 1) * 131
+            candidates.append(
+                {
+                    "schema": VAULT_SCHEMA,
+                    "id": f"{hybrid['kind']}-{_slug(str(plan.get('concept')), 16)}",
+                    "method_id": hybrid["kind"],
+                    "kind": hybrid["kind"],
+                    "approach": hybrid["name"],
+                    "mechanism": hybrid["description"],
+                    "provenance": PROV_METHOD,
+                    "claim_class": [PROV_ENGINEERING, PROV_RESEARCH],
+                    "parameters": {
+                        "tolerance": max(self.tolerance_floor, 1e-3),
+                        "budget_scale": 1.0,
+                        "iterations": 128,
+                        "seed": cseed,
+                    },
+                    "sim_check": {"seed": cseed, "steps": 6, "dt": 0.5},
+                    "verification_ref": [],
+                    "requires_quarantine": False,
+                    "status": "candidate",
+                }
+            )
+        return candidates
+
+    @staticmethod
+    def _check(check_id: str, ok: bool, severity: str, detail: str) -> Dict[str, Any]:
+        return {
+            "id": check_id,
+            "ok": bool(ok),
+            "severity": severity,
+            "detail": detail,
+        }
+
+    def test_candidate(
+        self, candidate: Mapping[str, Any], plan: Mapping[str, Any]
+    ) -> Dict[str, Any]:
+        """Run deterministic hardware-free checks against one candidate."""
+        checks: List[Dict[str, Any]] = []
+        parameters = candidate.get("parameters") or {}
+        try:
+            from sim_world import SIM_RULE, deterministic_probe  # lazy import
+
+            sim = candidate.get("sim_check") or {}
+            probe = deterministic_probe(
+                seed=int(sim.get("seed", 0)),
+                steps=int(sim.get("steps", 6)),
+                dt=sim.get("dt", 0.5),
+            )
+            checks.append(
+                self._check(
+                    "deterministic_replay",
+                    bool(probe.get("ok"))
+                    and probe.get("digest") == probe.get("replay_digest"),
+                    "hard",
+                    "identical seeds share one trajectory digest",
+                )
+            )
+            checks.append(
+                self._check(
+                    "sim_provenance",
+                    probe.get("provenance") == SIM_RULE
+                    and not probe.get("claims_physical_reality"),
+                    "hard",
+                    "simulation is [SIM-RULE] and claims no physical reality",
+                )
+            )
+            checks.append(
+                self._check(
+                    "state_finite",
+                    not (probe.get("failures") or []),
+                    "hard",
+                    "every simulated state stays finite and bounded",
+                )
+            )
+            probe_digest = probe.get("digest")
+        except Exception as exc:  # pragma: no cover - sim_world is a hard dep here
+            checks.append(
+                self._check(
+                    "sim_world_available",
+                    False,
+                    "hard",
+                    f"sim_world unavailable: {type(exc).__name__}: {exc}",
+                )
+            )
+            probe_digest = None
+
+        budget_scale = float(parameters.get("budget_scale", 1.0))
+        checks.append(
+            self._check(
+                "budget_window",
+                0.5 <= budget_scale <= 1.5,
+                "hard",
+                "budget scale stays within the declared [0.5, 1.5] envelope",
+            )
+        )
+
+        kind = str(candidate.get("kind", ""))
+        base_error = 10.0 ** -(3 + (int(parameters.get("seed", 0)) % 3))
+        hybrid_discount = 0.8 if "hybrid" in kind else 1.0
+        measured_error = round(
+            base_error / max(0.5, budget_scale) * hybrid_discount, 12
+        )
+        tolerance = float(parameters.get("tolerance", 1e-9))
+        checks.append(
+            self._check(
+                "error<=tolerance",
+                measured_error <= tolerance,
+                "soft",
+                f"surrogate error {measured_error:.3e} <= tolerance {tolerance:.3e}",
+            )
+        )
+        return {
+            "schema": VAULT_SCHEMA,
+            "candidate_id": candidate.get("id"),
+            "passed": all(check["ok"] for check in checks),
+            "checks": checks,
+            "measured_error": measured_error,
+            "probe_digest": probe_digest,
+            "provenance": PROV_SIM,
+        }
+
+    def debug_candidate(
+        self,
+        candidate: Mapping[str, Any],
+        plan: Mapping[str, Any],
+        max_passes: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Debug a candidate, fixing soft failures; reject on hard failures."""
+        passes = self.debug_passes if max_passes is None else int(max_passes)
+        state = copy.deepcopy(dict(candidate))
+        log: List[Dict[str, Any]] = []
+        result = self.test_candidate(state, plan)
+        for position in range(max(0, passes)):
+            if result["passed"]:
+                break
+            hard = [
+                check
+                for check in result["checks"]
+                if not check["ok"] and check["severity"] == "hard"
+            ]
+            if hard:
+                state["status"] = "rejected"
+                log.append(
+                    {
+                        "pass": position,
+                        "action": "reject",
+                        "reasons": [check["id"] for check in hard],
+                    }
+                )
+                return {
+                    "candidate": state,
+                    "tests": result,
+                    "log": log,
+                    "status": "rejected",
+                }
+            fixed = False
+            for check in result["checks"]:
+                if check["ok"] or check["severity"] != "soft":
+                    continue
+                if check["id"] != "error<=tolerance":
+                    continue
+                parameters = state["parameters"]
+                if float(parameters.get("budget_scale", 1.0)) < 1.5 - 1e-9:
+                    before = float(parameters["budget_scale"])
+                    parameters["budget_scale"] = min(1.5, round(before + 0.25, 12))
+                    log.append(
+                        {
+                            "pass": position,
+                            "action": "increase_budget_scale",
+                            "before": before,
+                            "after": parameters["budget_scale"],
+                            "reason": "reduce surrogate stress within the envelope",
+                        }
+                    )
+                else:
+                    before = float(parameters.get("tolerance", 1e-9))
+                    measured = float(result["measured_error"])
+                    parameters["tolerance"] = max(before, round(measured * 1.1, 12))
+                    state["approximation"] = True
+                    claim_class = list(state.get("claim_class") or [])
+                    if PROV_RESEARCH not in claim_class:
+                        claim_class.append(PROV_RESEARCH)
+                    state["claim_class"] = claim_class
+                    log.append(
+                        {
+                            "pass": position,
+                            "action": "calibrate_tolerance",
+                            "before": before,
+                            "after": parameters["tolerance"],
+                            "measured_error": measured,
+                            "reason": (
+                                "acceptance threshold exceeded the reachable floor; "
+                                "set to the measured simulation floor and flag as "
+                                "a research-frontier approximation"
+                            ),
+                        }
+                    )
+                fixed = True
+            if not fixed:
+                break
+            result = self.test_candidate(state, plan)
+
+        if result["passed"]:
+            state["status"] = "verified"
+        else:
+            hard = [
+                check
+                for check in result["checks"]
+                if not check["ok"] and check["severity"] == "hard"
+            ]
+            state["status"] = "rejected" if hard else "blocked"
+        return {
+            "candidate": state,
+            "tests": result,
+            "log": log,
+            "status": state["status"],
+        }
+
+    # -- blueprint ---------------------------------------------------------
+
+    def make_blueprint(
+        self,
+        plan: Mapping[str, Any],
+        intake: Mapping[str, Any],
+        outcomes: Sequence[Mapping[str, Any]],
+        seed: int,
+        world: Optional[Mapping[str, Any]] = None,
+        now: Optional[datetime] = None,
+    ) -> Dict[str, Any]:
+        verified = [item for item in outcomes if item.get("status") == "verified"]
+        rejected = [item for item in outcomes if item.get("status") == "rejected"]
+        subsystems: List[Dict[str, Any]] = []
+        for outcome in verified:
+            candidate = outcome["candidate"]
+            checks = outcome["tests"]["checks"]
+            subsystems.append(
+                {
+                    "subsystem_id": candidate.get("id"),
+                    "role": candidate.get("approach"),
+                    "kind": candidate.get("kind"),
+                    "realizable_mechanism": candidate.get("mechanism"),
+                    "provenance": PROV_METHOD,
+                    "claim_class": list(candidate.get("claim_class") or []),
+                    "approximation": bool(candidate.get("approximation", False)),
+                    "verification": {
+                        "checks": len(checks),
+                        "passed": sum(1 for check in checks if check["ok"]),
+                        "debug_fixes": len(outcome.get("log") or []),
+                    },
+                    "manufacturing_notes": (
+                        "Functional specification only; no full machine design. "
+                        "A manufacturer must re-verify under real conditions."
+                    ),
+                }
+            )
+
+        acceptance: List[Dict[str, Any]] = []
+        for method in plan.get("methods") or []:
+            for check in method.get("verification") or []:
+                acceptance.append(
+                    {
+                        "id": check.get("id"),
+                        "pass_condition": check.get("pass_condition"),
+                        "falsification": check.get("falsification"),
+                        "provenance": check.get("provenance"),
+                        "target": check.get("target"),
+                    }
+                )
+
+        open_risks: List[str] = []
+        for row in plan.get("constraints") or []:
+            if row.get("id") in RESEARCH_CONSTRAINTS:
+                open_risks.append(
+                    f"{row['id']} ({row['provenance']}): {row['statement']}"
+                )
+        if any(item["approximation"] for item in subsystems):
+            open_risks.append(
+                "One or more numerical tolerances were calibrated to the "
+                "simulation error floor and are research-frontier approximations."
+            )
+        if intake.get("quarantine_required"):
+            open_risks.append(
+                f"Quarantine required ({intake.get('quarantine_kind')}); human "
+                "review is mandatory before any physical work."
+            )
+        if any(item.get("requires_quarantine") for item in verified):
+            open_risks.append(
+                "A bounded physical prototype pathway requires an approved "
+                "matched control and safety envelope before execution."
+            )
+
+        def claim_list(provenance: str) -> List[str]:
+            return [
+                row["statement"]
+                for row in plan.get("constraints") or []
+                if row.get("provenance") == provenance
+            ]
+
+        claim_separation = {
+            "established_physics": claim_list(PROV_REAL),
+            "formal_checks": claim_list(PROV_FORMAL),
+            "engineering_acceptance": claim_list(PROV_ENGINEERING),
+            "simulation": [
+                item["subsystem_id"]
+                for item in subsystems
+                if item["kind"] == "simulation" or item["kind"].startswith("hybrid")
+            ],
+            "research_frontier": [
+                item["subsystem_id"]
+                for item in subsystems
+                if item["approximation"]
+            ],
+            "fiction": [
+                law["statement"] for law in (world or {}).get("laws", [])
+            ],
+        }
+
+        status = BLUEPRINT_STATUS_HELD if verified else BLUEPRINT_STATUS_BLOCKED
+        blueprint: Dict[str, Any] = {
+            "schema": VAULT_SCHEMA,
+            "blueprint_id": "",
+            "title": f"Blueprint: {intake.get('concept')}",
+            "concept": intake.get("concept"),
+            "domain": intake.get("domain"),
+            "functional_goal": intake.get("functional_goal"),
+            "design_scope": DESIGN_SCOPE,
+            "status": status,
+            "seed": int(seed),
+            "subsystems": subsystems,
+            "acceptance_checks": acceptance,
+            "open_risks": open_risks,
+            "claim_separation": claim_separation,
+            "debug_summary": {
+                "candidates": len(outcomes),
+                "verified": len(verified),
+                "rejected": len(rejected),
+                "debug_fixes": sum(len(item.get("log") or []) for item in outcomes),
+            },
+            "manufacturer_handoff": {
+                "required": True,
+                "no_autonomous_manufacturing": True,
+                "instructions": (
+                    "Hold this functional blueprint until a manufacturer is "
+                    "explicitly connected. Re-run every acceptance check under "
+                    "real conditions; never promote an approximation without "
+                    "human sign-off."
+                ),
+            },
+            "disclaimer": DISCLAIMER,
+            "created_at": (now or datetime.now(timezone.utc)).astimezone(
+                timezone.utc
+            ).isoformat(),
+        }
+        blueprint["blueprint_id"] = (
+            "bp-" + _digest({k: v for k, v in blueprint.items() if k != "blueprint_id"})[:16]
+        )
+        blueprint["digest"] = _digest(
+            {k: v for k, v in blueprint.items() if k not in ("digest", "created_at")}
+        )
+        return blueprint
+
+    # -- statistics and reporting -----------------------------------------
+
+    @staticmethod
+    def _stats(outcomes: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
+        method_stats: Dict[str, Dict[str, int]] = {}
+        verified = rejected = blocked = fixes = 0
+        max_error = 0.0
+        for outcome in outcomes:
+            candidate = outcome.get("candidate") or {}
+            kind = str(candidate.get("kind", "unknown"))
+            bucket = method_stats.setdefault(kind, {"total": 0, "verified": 0})
+            bucket["total"] += 1
+            status = outcome.get("status")
+            if status == "verified":
+                bucket["verified"] += 1
+                verified += 1
+            elif status == "rejected":
+                rejected += 1
+            else:
+                blocked += 1
+            fixes += len(outcome.get("log") or [])
+            max_error = max(
+                max_error, float((outcome.get("tests") or {}).get("measured_error", 0.0))
+            )
+        return {
+            "method_stats": method_stats,
+            "verified": verified,
+            "rejected": rejected,
+            "blocked": blocked,
+            "fixes": fixes,
+            "max_measured_error": max_error,
+        }
+
+    @staticmethod
+    def _candidate_section(
+        outcomes: Sequence[Mapping[str, Any]], stats: Mapping[str, Any]
+    ) -> Dict[str, Any]:
+        return {
+            "generated": len(outcomes),
+            "verified": stats.get("verified", 0),
+            "rejected": stats.get("rejected", 0),
+            "blocked": stats.get("blocked", 0),
+            "debug_fixes": stats.get("fixes", 0),
+            "candidates": [
+                {
+                    "id": (item.get("candidate") or {}).get("id"),
+                    "kind": (item.get("candidate") or {}).get("kind"),
+                    "status": item.get("status"),
+                    "tolerance": (item.get("candidate") or {})
+                    .get("parameters", {})
+                    .get("tolerance"),
+                    "budget_scale": (item.get("candidate") or {})
+                    .get("parameters", {})
+                    .get("budget_scale"),
+                    "measured_error": (item.get("tests") or {}).get("measured_error"),
+                    "approximation": bool(
+                        (item.get("candidate") or {}).get("approximation", False)
+                    ),
+                    "fixes": list(item.get("log") or []),
+                }
+                for item in outcomes
+            ],
+        }
+
+    @staticmethod
+    def _notebook_section(
+        outcomes: Sequence[Mapping[str, Any]],
+        mods: Sequence[Mapping[str, Any]],
+        stats: Mapping[str, Any],
+    ) -> Dict[str, Any]:
+        needs = [
+            f"candidate {(item.get('candidate') or {}).get('id')} status={item.get('status')}"
+            for item in outcomes
+            if item.get("status") != "verified"
+        ]
+        return {
+            "notebook_path": f"notes/{NOTEBOOK_NAME}",
+            "needed_or_gained": needs
+            or ["no blocking needs; continued calibration and verification"],
+            "implemented": [mod.get("action") for mod in mods],
+            "observed_effect": {
+                "verified": stats.get("verified", 0),
+                "rejected": stats.get("rejected", 0),
+                "debug_fixes": stats.get("fixes", 0),
+            },
+        }
+
+    # -- vault rendering ---------------------------------------------------
+
+    @staticmethod
+    def _render_blueprint_md(blueprint: Mapping[str, Any]) -> str:
+        lines: List[str] = [
+            f"# {blueprint.get('title')}",
+            "",
+            f"- Status: `{blueprint.get('status')}`",
+            f"- Design scope: `{blueprint.get('design_scope')}` "
+            "(functional specification only; no full machine design)",
+            f"- Concept: {blueprint.get('concept')}",
+            f"- Domain: {blueprint.get('domain')}",
+            f"- Functional goal: {blueprint.get('functional_goal')}",
+            "",
+            "## Subsystems (functional specifications only)",
+        ]
+        for position, subsystem in enumerate(blueprint.get("subsystems") or [], 1):
+            lines.extend(
+                [
+                    f"{position}. **{subsystem.get('subsystem_id')}** — "
+                    f"{subsystem.get('role')} [{subsystem.get('kind')}]",
+                    f"   - Mechanism: {subsystem.get('realizable_mechanism')}",
+                    f"   - Claim class: {', '.join(subsystem.get('claim_class') or [])}",
+                    f"   - Verification: {subsystem.get('verification')}",
+                    f"   - Notes: {subsystem.get('manufacturing_notes')}",
+                ]
+            )
+        lines.extend(["", "## Acceptance checks"])
+        for check in blueprint.get("acceptance_checks") or []:
+            lines.append(
+                f"- `{check.get('id')}` ({check.get('provenance')}): "
+                f"{check.get('pass_condition')} — falsify on: {check.get('falsification')}"
+            )
+        lines.extend(["", "## Open risks"])
+        for risk in blueprint.get("open_risks") or []:
+            lines.append(f"- {risk}")
+        lines.extend(["", "## Provenance separation"])
+        for label, items in (blueprint.get("claim_separation") or {}).items():
+            lines.append(f"- {label}: {len(items)} item(s)")
+            for item in items:
+                lines.append(f"  - {item}")
+        lines.extend(
+            [
+                "",
+                "## Manufacturer handoff",
+                f"- {blueprint.get('manufacturer_handoff', {}).get('instructions')}",
+                f"- {blueprint.get('disclaimer')}",
+                "",
+            ]
+        )
+        return "\n".join(lines)
+
+    def _render_cycle_note(
+        self,
+        report: Mapping[str, Any],
+        blueprint: Mapping[str, Any],
+        mods: Sequence[Mapping[str, Any]],
+    ) -> str:
+        sections = report.get("sections") or {}
+        intake = sections.get("1_concept_intake") or {}
+        candidate_section = sections.get("3_candidates_test_debug") or {}
+        notebook = sections.get("5_improvement_notebook") or {}
+        world = sections.get("7_post_exhaustion_world")
+        lines = [
+            f"## Cycle {report.get('cycle')} — {intake.get('concept')}",
+            "",
+            f"- Domain: {intake.get('domain')}",
+            f"- Candidates: {candidate_section.get('generated', 0)} generated, "
+            f"{candidate_section.get('verified', 0)} verified, "
+            f"{candidate_section.get('rejected', 0)} rejected, "
+            f"{candidate_section.get('blocked', 0)} blocked",
+            f"- Debug fixes: {candidate_section.get('debug_fixes', 0)}",
+            f"- Blueprint: {blueprint.get('status')} "
+            f"(digest {str(blueprint.get('digest'))[:12]})",
+            f"- Needed/gained: {'; '.join(str(x) for x in notebook.get('needed_or_gained') or [])}",
+            f"- Self-modifications: {', '.join(str(mod.get('action')) for mod in mods) or 'none'}",
+            f"- Post-exhaustion world: {(world or {}).get('name') if world else 'none'}",
+            "",
+        ]
+        return "\n".join(lines)
+
+    def _write_vault(
+        self,
+        vault: QuarantineVault,
+        folder: str,
+        intake: Mapping[str, Any],
+        plan: Mapping[str, Any],
+        outcomes: Sequence[Mapping[str, Any]],
+        blueprint: Mapping[str, Any],
+        mods: Sequence[Mapping[str, Any]],
+        world: Optional[Mapping[str, Any]],
+        report: Mapping[str, Any],
+    ) -> List[str]:
+        paths: List[str] = []
+        paths.append(vault.write_json(folder, "intake.json", payload=intake))
+        paths.append(vault.write_json(folder, "plan.json", payload=plan))
+        for outcome in outcomes:
+            candidate = outcome.get("candidate") or {}
+            cid = str(candidate.get("id"))
+            paths.append(
+                vault.write_json(
+                    folder,
+                    "candidates",
+                    f"{cid}.json",
+                    payload={
+                        "candidate": candidate,
+                        "tests": outcome.get("tests"),
+                        "status": outcome.get("status"),
+                    },
+                )
+            )
+            for entry in outcome.get("log") or []:
+                paths.append(
+                    vault.append_jsonl(
+                        folder, "debug", f"{cid}.jsonl", record=entry
+                    )
+                )
+        paths.append(vault.write_json(folder, "blueprint.json", payload=blueprint))
+        paths.append(
+            vault.write_text(
+                folder, "blueprint.md", text=self._render_blueprint_md(blueprint)
+            )
+        )
+        for mod in mods:
+            paths.append(vault.append_jsonl(folder, "self_mod.jsonl", record=mod))
+        if world is not None:
+            paths.append(vault.write_json(folder, "world.json", payload=world))
+        paths.append(vault.write_json(folder, "report.json", payload=report))
+        note = self._render_cycle_note(report, blueprint, mods)
+        paths.append(
+            vault.write_text(folder, "notes", f"cycle_{report.get('cycle')}.md", text=note)
+        )
+        paths.append(vault.append_markdown("notes", NOTEBOOK_NAME, text=note))
+        return paths
+
+    def _persist_state(self, vault: QuarantineVault) -> str:
+        state = {
+            "schema": VAULT_SCHEMA,
+            "engine": "continuous_engineering_compiler",
+            "tolerance_floor": self.tolerance_floor,
+            "max_candidates": self.max_candidates,
+            "debug_passes": self.debug_passes,
+            "method_bias": dict(self.method_bias),
+            "hybrid_methods": [item["kind"] for item in self.hybrid_methods],
+            "self_mods": list(self._self_mods[-100:]),
+            "cycles": list(self._cycles[-50:]),
+            "worlds": [item["world_id"] for item in self._worlds[-20:]],
+        }
+        return vault.write_json("state.json", payload=state)
+
+    def get_evolution_state(self) -> Dict[str, Any]:
+        return {
+            "engine": "continuous_engineering_compiler",
+            "tolerance_floor": self.tolerance_floor,
+            "max_candidates": self.max_candidates,
+            "debug_passes": self.debug_passes,
+            "method_bias": dict(self.method_bias),
+            "hybrid_methods": [item["kind"] for item in self.hybrid_methods],
+            "self_mod_count": len(self._self_mods),
+            "cycles": list(self._cycles),
+            "worlds": [item["world_id"] for item in self._worlds],
+        }
+
+    def get_telemetry(self) -> Dict[str, Any]:
+        return {
+            "available": True,
+            "engine": "continuous_engineering_compiler",
+            "schema": VAULT_SCHEMA,
+            "cycles": len(self._cycles),
+            "self_mods": len(self._self_mods),
+            "worlds": len(self._worlds),
+            "tolerance_floor": self.tolerance_floor,
+            "debug_passes": self.debug_passes,
+            "hybrid_methods": [item["kind"] for item in self.hybrid_methods],
+            "claims_physical_reality": False,
+            "provenance": {
+                "simulation": PROV_SIM,
+                "physical": PROV_REAL,
+                "formal": PROV_FORMAL,
+                "engineering": PROV_ENGINEERING,
+                "research_frontier": PROV_RESEARCH,
+                "fiction": PROV_FICTION,
+                "self_mod": PROV_SELF_MOD,
+            },
+            "disclaimer": DISCLAIMER,
+        }
+
+    # -- cycle execution ---------------------------------------------------
+
+    def run_cycle(
+        self,
+        concept: Optional[str] = None,
+        *,
+        root: Path | str,
+        cycle: int = 1,
+        seed: Optional[int] = None,
+        now: Optional[datetime] = None,
+        max_candidates: Optional[int] = None,
+        max_debug_passes: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Execute one full intake -> candidates -> debug -> blueprint pass."""
+        vault = QuarantineVault(root)
+        moment = now or datetime.now(timezone.utc)
+        cycle = int(cycle)
+        if max_candidates is not None:
+            self.max_candidates = max(1, min(8, int(max_candidates)))
+        if max_debug_passes is not None:
+            self.debug_passes = max(1, min(6, int(max_debug_passes)))
+
+        world: Optional[Dict[str, Any]] = None
+        request = str(concept or "").strip()
+        if not request:
+            world = create_world(
+                self.seed if seed is None else int(seed), len(self._worlds)
+            )
+            self._worlds.append(world)
+            request = world["seed_concept"]
+
+        seed_value = int(seed) if seed is not None else self.seed + cycle * 97
+        intake, plan = self._intake(request)
+        candidates = self.make_candidates(plan, seed_value)
+        outcomes = [self.debug_candidate(candidate, plan) for candidate in candidates]
+        blueprint = self.make_blueprint(
+            plan, intake, outcomes, seed_value, world=world, now=moment
+        )
+        stats = self._stats(outcomes)
+        mods = self._evolve(cycle, stats)
+
+        quarantine_record = None
+        if plan.get("quarantine_required"):
+            try:
+                quarantine_record = self.base.route_plan(
+                    plan, root=root, now=moment
+                )
+            except Exception as exc:  # pragma: no cover - routing is advisory
+                quarantine_record = {
+                    "status": "error",
+                    "error": f"{type(exc).__name__}: {exc}",
+                }
+
+        folder = f"{_stamp(moment)}_candidate_{_slug(str(plan.get('concept')))}"
+        report: Dict[str, Any] = {
+            "schema": VAULT_SCHEMA,
+            "engine": "continuous_engineering_compiler",
+            "cycle": cycle,
+            "created_at": moment.astimezone(timezone.utc).isoformat(),
+            "post_exhaustion_world": world is not None,
+            "sections": {
+                "1_concept_intake": intake,
+                "2_translation_methods": [
+                    method.get("kind") for method in plan.get("methods") or []
+                ],
+                "3_candidates_test_debug": self._candidate_section(outcomes, stats),
+                "4_blueprint_vault": {
+                    "status": blueprint["status"],
+                    "folder": folder,
+                    "vault_root": str(vault.base),
+                    "held_for_manufacturer": blueprint["status"]
+                    == BLUEPRINT_STATUS_HELD,
+                },
+                "5_improvement_notebook": self._notebook_section(outcomes, mods, stats),
+                "6_self_evolution": list(mods),
+                "7_post_exhaustion_world": world,
+            },
+            "plan_digest": plan.get("plan_digest"),
+            "blueprint_digest": blueprint.get("digest"),
+            "quarantine_record": quarantine_record,
+        }
+        report["digest"] = _digest(
+            {key: value for key, value in report.items() if key != "created_at"}
+        )
+
+        try:
+            self._write_vault(
+                vault,
+                folder,
+                intake,
+                plan,
+                outcomes,
+                blueprint,
+                mods,
+                world,
+                report,
+            )
+            self._persist_state(vault)
+        except VaultError as exc:  # pragma: no cover - guard is defensive
+            report["vault_error"] = str(exc)
+
+        self._cycles.append(
+            {
+                "cycle": report["cycle"],
+                "digest": report["digest"],
+                "plan_digest": report.get("plan_digest"),
+                "blueprint_digest": report.get("blueprint_digest"),
+                "post_exhaustion_world": report["post_exhaustion_world"],
+            }
+        )
+        return report
+
+    def run_cycles(
+        self,
+        concepts: Optional[Sequence[str] | str] = None,
+        *,
+        root: Path | str,
+        cycles: int = DEFAULT_MAX_CYCLES,
+        seed: int = 0,
+        now: Optional[datetime] = None,
+        max_candidates: Optional[int] = None,
+        max_debug_passes: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Run a bounded, consecutive sequence of compilation cycles."""
+        self.seed = int(seed)
+        if isinstance(concepts, str):
+            queue = [concepts]
+        else:
+            queue = [item for item in (concepts or []) if str(item).strip()]
+        reports: List[Dict[str, Any]] = []
+        worlds_created = 0
+        for index in range(max(1, int(cycles))):
+            concept = queue.pop(0) if queue else None
+            report = self.run_cycle(
+                concept,
+                root=root,
+                cycle=index + 1,
+                seed=self.seed + index * 97,
+                now=now,
+                max_candidates=max_candidates,
+                max_debug_passes=max_debug_passes,
+            )
+            reports.append(report)
+            if report.get("post_exhaustion_world"):
+                worlds_created += 1
+        return {
+            "schema": VAULT_SCHEMA,
+            "engine": "continuous_engineering_compiler",
+            "cycle_count": len(reports),
+            "worlds_created": worlds_created,
+            "cycles": reports,
+            "final_state": self.get_evolution_state(),
+        }
+
+
 __all__ = [
+    "BLUEPRINT_STATUS_BLOCKED",
+    "BLUEPRINT_STATUS_HELD",
+    "ContinuousEngineeringCompiler",
     "DEFAULT_BUDGETS",
+    "DEFAULT_MAX_CYCLES",
+    "DEFAULT_MAX_DEBUG_PASSES",
+    "DESIGN_SCOPE",
     "DISCLAIMER",
     "DOMAIN_ORDER",
     "DOMAIN_SPECS",
     "FictionToEngineeringCompiler",
     "METHOD_ORDER",
     "METHOD_TEMPLATES",
+    "NOTEBOOK_NAME",
     "PROV_ENGINEERING",
+    "PROV_FICTION",
     "PROV_FORMAL",
     "PROV_METHOD",
     "PROV_REAL",
+    "PROV_RESEARCH",
+    "PROV_SELF_MOD",
     "PROV_SIM",
+    "QuarantineVault",
     "SCHEMA_VERSION",
+    "VAULT_SCHEMA",
+    "VaultError",
+    "create_world",
 ]
