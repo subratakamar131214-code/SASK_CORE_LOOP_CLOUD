@@ -1139,6 +1139,11 @@ class ContinuousEngineeringCompiler:
         return record
 
     def _evolve(self, cycle: int, stats: Mapping[str, Any]) -> List[Dict[str, Any]]:
+        """Part 3: continuously create and make as many additional ways and
+        methods as possible to translate the imaginary/imaginable/fiction into
+        real-world engineering.
+        (it will also try to do every type of as much as possible)
+        """
         mods: List[Dict[str, Any]] = []
 
         # 1. Register the next hybrid/meta method (self-modifying method space).
@@ -1213,6 +1218,10 @@ class ContinuousEngineeringCompiler:
     def _intake(
         self, concept: str
     ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+        """Part 1: translate as much imaginary/imaginable/fiction as possible
+        into grounded, testable engineering intake.
+        (it will also try to do every type of as much as possible)
+        """
         plan = self.base.analyze(concept)
         desired = [plan["functional_goal"]]
         for row in plan.get("constraints") or []:
@@ -1236,6 +1245,11 @@ class ContinuousEngineeringCompiler:
     def make_candidates(
         self, plan: Mapping[str, Any], seed: int
     ) -> List[Dict[str, Any]]:
+        """Part 4: create and make as many replicas and machine candidates as
+        possible, of the same or different type, to translate the
+        imaginary/imaginable/fiction into real-world engineering.
+        (it will also try to do every type of as much as possible)
+        """
         candidates: List[Dict[str, Any]] = []
         for method in plan.get("methods") or []:
             sim = dict(method.get("sim_check") or {})
@@ -2033,7 +2047,14 @@ class ContinuousEngineeringCompiler:
         max_candidates: Optional[int] = None,
         max_debug_passes: Optional[int] = None,
     ) -> Dict[str, Any]:
-        """Run a bounded, consecutive sequence of compilation cycles."""
+        """Run a bounded, consecutive sequence of compilation cycles.
+
+        Part 2: after the inputs end, literally keep creating original
+        fictional/imaginary/imaginable worlds while self-improving,
+        self-updating, self-upgrading, and self-modifying continuously and
+        consecutively.
+        (it will also try to do every type of as much as possible)
+        """
         self.seed = int(seed)
         if isinstance(concepts, str):
             queue = [concepts]
