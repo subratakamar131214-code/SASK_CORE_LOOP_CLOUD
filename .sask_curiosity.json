@@ -1,85 +1,85 @@
 {
   "version": 2,
   "seed": 23132,
-  "observations": 148365,
+  "observations": 152875,
   "generated": 120,
   "proposed": 77,
-  "ticks": 51627,
-  "last_reward": 7.4829306482586705e-06,
-  "total_surprise": 23806297.468254954,
-  "total_information_gain": 48.49954811306273,
+  "ticks": 53205,
+  "last_reward": 7.279515783643741e-06,
+  "total_surprise": 24210944.577450335,
+  "total_information_gain": 48.68041422658013,
   "beliefs": {
     "compiler_theory": {
       "domain": "compiler_theory",
-      "mean": 0.66356334,
-      "variance": 0.00049126,
-      "observations": 406,
+      "mean": 0.66370523,
+      "variance": 0.00047046,
+      "observations": 424,
       "last_surprise": 0.0,
-      "last_information_gain": 0.00177401,
-      "updated_at": "2026-12-05T02:17:34.368911+00:00"
+      "last_information_gain": 0.00169882,
+      "updated_at": "2026-12-05T12:50:33.994434+00:00"
     },
     "abstract_algebra": {
       "domain": "abstract_algebra",
-      "mean": 0.72249237,
-      "variance": 0.0004416,
-      "observations": 452,
+      "mean": 0.72252176,
+      "variance": 0.00042836,
+      "observations": 466,
       "last_surprise": 0.0,
-      "last_information_gain": 0.00159449,
-      "updated_at": "2026-12-05T01:53:33.995247+00:00"
+      "last_information_gain": 0.00154663,
+      "updated_at": "2026-12-05T12:35:33.759669+00:00"
     },
     "distributed_systems": {
       "domain": "distributed_systems",
-      "mean": 0.98490329,
-      "variance": 1.04e-06,
-      "observations": 48714,
-      "last_surprise": 71.29147549,
-      "last_information_gain": 1.497e-05,
-      "updated_at": "2026-12-05T02:23:27.239921+00:00"
+      "mean": 0.98527915,
+      "variance": 1.01e-06,
+      "observations": 50193,
+      "last_surprise": 69.68249366,
+      "last_information_gain": 1.456e-05,
+      "updated_at": "2026-12-05T13:14:23.937376+00:00"
     },
     "physical_simulation": {
       "domain": "physical_simulation",
-      "mean": 0.45333759,
-      "variance": 0.00043399,
-      "observations": 460,
+      "mean": 0.45327592,
+      "variance": 0.00042119,
+      "observations": 474,
       "last_surprise": 0.0,
-      "last_information_gain": 0.001567,
-      "updated_at": "2026-12-05T02:05:34.227758+00:00"
+      "last_information_gain": 0.00152074,
+      "updated_at": "2026-12-05T12:47:33.965585+00:00"
     },
     "quantum_dynamics": {
       "domain": "quantum_dynamics",
-      "mean": 0.26392105,
-      "variance": 0.00045479,
-      "observations": 439,
+      "mean": 0.26405986,
+      "variance": 0.00044468,
+      "observations": 449,
       "last_surprise": 0.0,
-      "last_information_gain": 0.00164218,
-      "updated_at": "2026-12-05T02:14:34.327444+00:00"
+      "last_information_gain": 0.00160562,
+      "updated_at": "2026-12-05T11:32:32.777856+00:00"
     },
     "formal_logic": {
       "domain": "formal_logic",
-      "mean": 0.99995055,
-      "variance": 1.04e-06,
-      "observations": 48756,
+      "mean": 0.99995024,
+      "variance": 1.01e-06,
+      "observations": 50235,
       "last_surprise": 0.0,
-      "last_information_gain": 1.497e-05,
-      "updated_at": "2026-12-05T02:23:27.239935+00:00"
+      "last_information_gain": 1.456e-05,
+      "updated_at": "2026-12-05T13:14:23.937410+00:00"
     },
     "optimization": {
       "domain": "optimization",
-      "mean": 0.66660329,
-      "variance": 1.04e-06,
-      "observations": 48709,
-      "last_surprise": 204.50803066,
-      "last_information_gain": 1.497e-05,
-      "updated_at": "2026-12-05T02:23:27.239896+00:00"
+      "mean": 0.66721908,
+      "variance": 1.01e-06,
+      "observations": 50190,
+      "last_surprise": 197.81311145,
+      "last_information_gain": 1.456e-05,
+      "updated_at": "2026-12-05T13:14:23.937347+00:00"
     },
     "biological_pipeline": {
       "domain": "biological_pipeline",
-      "mean": 0.53821345,
-      "variance": 0.00046521,
-      "observations": 429,
+      "mean": 0.53813814,
+      "variance": 0.00044953,
+      "observations": 444,
       "last_surprise": 0.0,
-      "last_information_gain": 0.00167983,
-      "updated_at": "2026-12-05T02:08:34.265246+00:00"
+      "last_information_gain": 0.00162315,
+      "updated_at": "2026-12-05T12:53:34.026834+00:00"
     }
   },
   "statements": [
@@ -206,15 +206,26 @@
   ],
   "trace": [
     {
-      "domain": "distributed_systems",
-      "value": 0.997564,
-      "source": "telemetry:success",
-      "surprisal": 71.323756,
+      "domain": "optimization",
+      "value": 0.6875,
+      "source": "telemetry:mastery",
+      "surprisal": 197.895613,
       "information_gain": 1.5e-05,
-      "intrinsic_reward": 0.493094,
-      "posterior_mean": 0.984898,
+      "intrinsic_reward": 0.497493,
+      "posterior_mean": 0.667211,
       "posterior_variance": 1e-06,
-      "timestamp": "2026-12-05T02:16:49.563138+00:00"
+      "timestamp": "2026-12-05T13:09:36.087719+00:00"
+    },
+    {
+      "domain": "distributed_systems",
+      "value": 0.997636,
+      "source": "telemetry:success",
+      "surprisal": 69.700602,
+      "information_gain": 1.5e-05,
+      "intrinsic_reward": 0.492935,
+      "posterior_mean": 0.985274,
+      "posterior_variance": 1e-06,
+      "timestamp": "2026-12-05T13:09:36.087738+00:00"
     },
     {
       "domain": "formal_logic",
@@ -223,31 +234,31 @@
       "surprisal": 0.0,
       "information_gain": 1.5e-05,
       "intrinsic_reward": 7e-06,
-      "posterior_mean": 0.999951,
+      "posterior_mean": 0.99995,
       "posterior_variance": 1e-06,
-      "timestamp": "2026-12-05T02:16:49.563153+00:00"
+      "timestamp": "2026-12-05T13:09:36.087749+00:00"
     },
     {
       "domain": "optimization",
       "value": 0.6875,
       "source": "telemetry:mastery",
-      "surprisal": 204.590118,
+      "surprisal": 197.891486,
       "information_gain": 1.5e-05,
-      "intrinsic_reward": 0.497575,
-      "posterior_mean": 0.666595,
+      "intrinsic_reward": 0.497493,
+      "posterior_mean": 0.667211,
       "posterior_variance": 1e-06,
-      "timestamp": "2026-12-05T02:17:09.407624+00:00"
+      "timestamp": "2026-12-05T13:09:50.462034+00:00"
     },
     {
       "domain": "distributed_systems",
-      "value": 0.997564,
+      "value": 0.997637,
       "source": "telemetry:success",
-      "surprisal": 71.322142,
+      "surprisal": 69.711309,
       "information_gain": 1.5e-05,
-      "intrinsic_reward": 0.493094,
-      "posterior_mean": 0.984898,
+      "intrinsic_reward": 0.492936,
+      "posterior_mean": 0.985274,
       "posterior_variance": 1e-06,
-      "timestamp": "2026-12-05T02:17:09.407647+00:00"
+      "timestamp": "2026-12-05T13:09:50.462054+00:00"
     },
     {
       "domain": "formal_logic",
@@ -256,31 +267,31 @@
       "surprisal": 0.0,
       "information_gain": 1.5e-05,
       "intrinsic_reward": 7e-06,
-      "posterior_mean": 0.999951,
+      "posterior_mean": 0.99995,
       "posterior_variance": 1e-06,
-      "timestamp": "2026-12-05T02:17:09.407662+00:00"
+      "timestamp": "2026-12-05T13:09:50.462115+00:00"
     },
     {
       "domain": "optimization",
       "value": 0.6875,
       "source": "telemetry:mastery",
-      "surprisal": 204.585738,
+      "surprisal": 197.88736,
       "information_gain": 1.5e-05,
-      "intrinsic_reward": 0.497575,
-      "posterior_mean": 0.666595,
+      "intrinsic_reward": 0.497493,
+      "posterior_mean": 0.667212,
       "posterior_variance": 1e-06,
-      "timestamp": "2026-12-05T02:17:29.198478+00:00"
+      "timestamp": "2026-12-05T13:10:04.881479+00:00"
     },
     {
       "domain": "distributed_systems",
-      "value": 0.997564,
+      "value": 0.997637,
       "source": "telemetry:success",
-      "surprisal": 71.320527,
+      "surprisal": 69.70977,
       "information_gain": 1.5e-05,
-      "intrinsic_reward": 0.493094,
-      "posterior_mean": 0.984899,
+      "intrinsic_reward": 0.492936,
+      "posterior_mean": 0.985275,
       "posterior_variance": 1e-06,
-      "timestamp": "2026-12-05T02:17:29.198499+00:00"
+      "timestamp": "2026-12-05T13:10:04.881500+00:00"
     },
     {
       "domain": "formal_logic",
@@ -289,42 +300,31 @@
       "surprisal": 0.0,
       "information_gain": 1.5e-05,
       "intrinsic_reward": 7e-06,
-      "posterior_mean": 0.999951,
+      "posterior_mean": 0.99995,
       "posterior_variance": 1e-06,
-      "timestamp": "2026-12-05T02:17:29.198514+00:00"
-    },
-    {
-      "domain": "compiler_theory",
-      "value": 0.656016,
-      "source": "endogenous_probe",
-      "surprisal": 0.0,
-      "information_gain": 0.001774,
-      "intrinsic_reward": 0.000885,
-      "posterior_mean": 0.663563,
-      "posterior_variance": 0.000491,
-      "timestamp": "2026-12-05T02:17:34.368931+00:00"
+      "timestamp": "2026-12-05T13:10:04.881511+00:00"
     },
     {
       "domain": "optimization",
       "value": 0.6875,
       "source": "telemetry:mastery",
-      "surprisal": 204.581357,
+      "surprisal": 197.883234,
       "information_gain": 1.5e-05,
-      "intrinsic_reward": 0.497575,
-      "posterior_mean": 0.666596,
+      "intrinsic_reward": 0.497493,
+      "posterior_mean": 0.667212,
       "posterior_variance": 1e-06,
-      "timestamp": "2026-12-05T02:17:49.283998+00:00"
+      "timestamp": "2026-12-05T13:10:19.334278+00:00"
     },
     {
       "domain": "distributed_systems",
-      "value": 0.997564,
+      "value": 0.997637,
       "source": "telemetry:success",
-      "surprisal": 71.318913,
+      "surprisal": 69.708232,
       "information_gain": 1.5e-05,
-      "intrinsic_reward": 0.493094,
-      "posterior_mean": 0.984899,
+      "intrinsic_reward": 0.492936,
+      "posterior_mean": 0.985275,
       "posterior_variance": 1e-06,
-      "timestamp": "2026-12-05T02:17:49.284022+00:00"
+      "timestamp": "2026-12-05T13:10:19.334297+00:00"
     },
     {
       "domain": "formal_logic",
@@ -333,31 +333,31 @@
       "surprisal": 0.0,
       "information_gain": 1.5e-05,
       "intrinsic_reward": 7e-06,
-      "posterior_mean": 0.999951,
+      "posterior_mean": 0.99995,
       "posterior_variance": 1e-06,
-      "timestamp": "2026-12-05T02:17:49.284038+00:00"
+      "timestamp": "2026-12-05T13:10:19.334308+00:00"
     },
     {
       "domain": "optimization",
       "value": 0.6875,
       "source": "telemetry:mastery",
-      "surprisal": 204.576977,
+      "surprisal": 197.879107,
       "information_gain": 1.5e-05,
-      "intrinsic_reward": 0.497575,
-      "posterior_mean": 0.666596,
+      "intrinsic_reward": 0.497493,
+      "posterior_mean": 0.667213,
       "posterior_variance": 1e-06,
-      "timestamp": "2026-12-05T02:18:09.012615+00:00"
+      "timestamp": "2026-12-05T13:10:33.656912+00:00"
     },
     {
       "domain": "distributed_systems",
-      "value": 0.997564,
+      "value": 0.997637,
       "source": "telemetry:success",
-      "surprisal": 71.317298,
+      "surprisal": 69.706694,
       "information_gain": 1.5e-05,
-      "intrinsic_reward": 0.493094,
-      "posterior_mean": 0.984899,
+      "intrinsic_reward": 0.492936,
+      "posterior_mean": 0.985275,
       "posterior_variance": 1e-06,
-      "timestamp": "2026-12-05T02:18:09.012638+00:00"
+      "timestamp": "2026-12-05T13:10:33.656933+00:00"
     },
     {
       "domain": "formal_logic",
@@ -366,31 +366,31 @@
       "surprisal": 0.0,
       "information_gain": 1.5e-05,
       "intrinsic_reward": 7e-06,
-      "posterior_mean": 0.999951,
+      "posterior_mean": 0.99995,
       "posterior_variance": 1e-06,
-      "timestamp": "2026-12-05T02:18:09.012653+00:00"
+      "timestamp": "2026-12-05T13:10:33.656944+00:00"
     },
     {
       "domain": "optimization",
       "value": 0.6875,
       "source": "telemetry:mastery",
-      "surprisal": 204.572597,
+      "surprisal": 197.874981,
       "information_gain": 1.5e-05,
-      "intrinsic_reward": 0.497575,
-      "posterior_mean": 0.666597,
+      "intrinsic_reward": 0.497493,
+      "posterior_mean": 0.667213,
       "posterior_variance": 1e-06,
-      "timestamp": "2026-12-05T02:18:29.095245+00:00"
+      "timestamp": "2026-12-05T13:10:48.176497+00:00"
     },
     {
       "domain": "distributed_systems",
-      "value": 0.997564,
+      "value": 0.997637,
       "source": "telemetry:success",
-      "surprisal": 71.315684,
+      "surprisal": 69.705155,
       "information_gain": 1.5e-05,
-      "intrinsic_reward": 0.493093,
-      "posterior_mean": 0.984899,
+      "intrinsic_reward": 0.492936,
+      "posterior_mean": 0.985275,
       "posterior_variance": 1e-06,
-      "timestamp": "2026-12-05T02:18:29.095265+00:00"
+      "timestamp": "2026-12-05T13:10:48.176517+00:00"
     },
     {
       "domain": "formal_logic",
@@ -399,31 +399,31 @@
       "surprisal": 0.0,
       "information_gain": 1.5e-05,
       "intrinsic_reward": 7e-06,
-      "posterior_mean": 0.999951,
+      "posterior_mean": 0.99995,
       "posterior_variance": 1e-06,
-      "timestamp": "2026-12-05T02:18:29.095280+00:00"
+      "timestamp": "2026-12-05T13:10:48.176529+00:00"
     },
     {
       "domain": "optimization",
       "value": 0.6875,
       "source": "telemetry:mastery",
-      "surprisal": 204.568217,
+      "surprisal": 197.870856,
       "information_gain": 1.5e-05,
-      "intrinsic_reward": 0.497575,
-      "posterior_mean": 0.666597,
+      "intrinsic_reward": 0.497493,
+      "posterior_mean": 0.667213,
       "posterior_variance": 1e-06,
-      "timestamp": "2026-12-05T02:18:48.988372+00:00"
+      "timestamp": "2026-12-05T13:11:02.309820+00:00"
     },
     {
       "domain": "distributed_systems",
-      "value": 0.997564,
+      "value": 0.997637,
       "source": "telemetry:success",
-      "surprisal": 71.314069,
+      "surprisal": 69.703617,
       "information_gain": 1.5e-05,
-      "intrinsic_reward": 0.493093,
-      "posterior_mean": 0.9849,
+      "intrinsic_reward": 0.492936,
+      "posterior_mean": 0.985276,
       "posterior_variance": 1e-06,
-      "timestamp": "2026-12-05T02:18:48.988394+00:00"
+      "timestamp": "2026-12-05T13:11:02.309838+00:00"
     },
     {
       "domain": "formal_logic",
@@ -432,31 +432,31 @@
       "surprisal": 0.0,
       "information_gain": 1.5e-05,
       "intrinsic_reward": 7e-06,
-      "posterior_mean": 0.999951,
+      "posterior_mean": 0.99995,
       "posterior_variance": 1e-06,
-      "timestamp": "2026-12-05T02:18:48.988410+00:00"
+      "timestamp": "2026-12-05T13:11:02.309848+00:00"
     },
     {
       "domain": "optimization",
       "value": 0.6875,
       "source": "telemetry:mastery",
-      "surprisal": 204.563837,
+      "surprisal": 197.86673,
       "information_gain": 1.5e-05,
-      "intrinsic_reward": 0.497575,
-      "posterior_mean": 0.666598,
+      "intrinsic_reward": 0.497493,
+      "posterior_mean": 0.667214,
       "posterior_variance": 1e-06,
-      "timestamp": "2026-12-05T02:19:08.919664+00:00"
+      "timestamp": "2026-12-05T13:11:16.662410+00:00"
     },
     {
       "domain": "distributed_systems",
-      "value": 0.997564,
+      "value": 0.997637,
       "source": "telemetry:success",
-      "surprisal": 71.312455,
+      "surprisal": 69.702079,
       "information_gain": 1.5e-05,
-      "intrinsic_reward": 0.493093,
-      "posterior_mean": 0.9849,
+      "intrinsic_reward": 0.492935,
+      "posterior_mean": 0.985276,
       "posterior_variance": 1e-06,
-      "timestamp": "2026-12-05T02:19:08.919686+00:00"
+      "timestamp": "2026-12-05T13:11:16.662432+00:00"
     },
     {
       "domain": "formal_logic",
@@ -465,31 +465,31 @@
       "surprisal": 0.0,
       "information_gain": 1.5e-05,
       "intrinsic_reward": 7e-06,
-      "posterior_mean": 0.999951,
+      "posterior_mean": 0.99995,
       "posterior_variance": 1e-06,
-      "timestamp": "2026-12-05T02:19:08.919707+00:00"
+      "timestamp": "2026-12-05T13:11:16.662442+00:00"
     },
     {
       "domain": "optimization",
       "value": 0.6875,
       "source": "telemetry:mastery",
-      "surprisal": 204.559458,
+      "surprisal": 197.862604,
       "information_gain": 1.5e-05,
-      "intrinsic_reward": 0.497575,
-      "posterior_mean": 0.666598,
+      "intrinsic_reward": 0.497493,
+      "posterior_mean": 0.667214,
       "posterior_variance": 1e-06,
-      "timestamp": "2026-12-05T02:19:28.662644+00:00"
+      "timestamp": "2026-12-05T13:11:30.808528+00:00"
     },
     {
       "domain": "distributed_systems",
-      "value": 0.997564,
+      "value": 0.997637,
       "source": "telemetry:success",
-      "surprisal": 71.310841,
+      "surprisal": 69.700541,
       "information_gain": 1.5e-05,
-      "intrinsic_reward": 0.493093,
-      "posterior_mean": 0.9849,
+      "intrinsic_reward": 0.492935,
+      "posterior_mean": 0.985276,
       "posterior_variance": 1e-06,
-      "timestamp": "2026-12-05T02:19:28.662666+00:00"
+      "timestamp": "2026-12-05T13:11:30.808549+00:00"
     },
     {
       "domain": "formal_logic",
@@ -498,141 +498,42 @@
       "surprisal": 0.0,
       "information_gain": 1.5e-05,
       "intrinsic_reward": 7e-06,
-      "posterior_mean": 0.999951,
+      "posterior_mean": 0.99995,
       "posterior_variance": 1e-06,
-      "timestamp": "2026-12-05T02:19:28.662680+00:00"
-    },
-    {
-      "domain": "optimization",
-      "value": 0.6875,
-      "source": "telemetry:mastery",
-      "surprisal": 204.555078,
-      "information_gain": 1.5e-05,
-      "intrinsic_reward": 0.497575,
-      "posterior_mean": 0.666599,
-      "posterior_variance": 1e-06,
-      "timestamp": "2026-12-05T02:19:48.762638+00:00"
+      "timestamp": "2026-12-05T13:11:30.808559+00:00"
     },
     {
       "domain": "distributed_systems",
-      "value": 0.997564,
-      "source": "telemetry:success",
-      "surprisal": 71.309227,
-      "information_gain": 1.5e-05,
-      "intrinsic_reward": 0.493093,
-      "posterior_mean": 0.9849,
-      "posterior_variance": 1e-06,
-      "timestamp": "2026-12-05T02:19:48.762661+00:00"
-    },
-    {
-      "domain": "formal_logic",
-      "value": 1.0,
-      "source": "telemetry:discipline",
-      "surprisal": 0.0,
-      "information_gain": 1.5e-05,
-      "intrinsic_reward": 7e-06,
-      "posterior_mean": 0.999951,
-      "posterior_variance": 1e-06,
-      "timestamp": "2026-12-05T02:19:48.762676+00:00"
-    },
-    {
-      "domain": "optimization",
-      "value": 0.6875,
-      "source": "telemetry:mastery",
-      "surprisal": 204.550699,
-      "information_gain": 1.5e-05,
-      "intrinsic_reward": 0.497575,
-      "posterior_mean": 0.666599,
-      "posterior_variance": 1e-06,
-      "timestamp": "2026-12-05T02:20:08.533911+00:00"
-    },
-    {
-      "domain": "distributed_systems",
-      "value": 0.997564,
-      "source": "telemetry:success",
-      "surprisal": 71.307613,
-      "information_gain": 1.5e-05,
-      "intrinsic_reward": 0.493093,
-      "posterior_mean": 0.984901,
-      "posterior_variance": 1e-06,
-      "timestamp": "2026-12-05T02:20:08.533933+00:00"
-    },
-    {
-      "domain": "formal_logic",
-      "value": 1.0,
-      "source": "telemetry:discipline",
-      "surprisal": 0.0,
-      "information_gain": 1.5e-05,
-      "intrinsic_reward": 7e-06,
-      "posterior_mean": 0.999951,
-      "posterior_variance": 1e-06,
-      "timestamp": "2026-12-05T02:20:08.533949+00:00"
-    },
-    {
-      "domain": "optimization",
-      "value": 0.6875,
-      "source": "telemetry:mastery",
-      "surprisal": 204.54632,
-      "information_gain": 1.5e-05,
-      "intrinsic_reward": 0.497575,
-      "posterior_mean": 0.666599,
-      "posterior_variance": 1e-06,
-      "timestamp": "2026-12-05T02:20:28.424707+00:00"
-    },
-    {
-      "domain": "distributed_systems",
-      "value": 0.997564,
-      "source": "telemetry:success",
-      "surprisal": 71.305999,
-      "information_gain": 1.5e-05,
-      "intrinsic_reward": 0.493092,
-      "posterior_mean": 0.984901,
-      "posterior_variance": 1e-06,
-      "timestamp": "2026-12-05T02:20:28.424728+00:00"
-    },
-    {
-      "domain": "formal_logic",
-      "value": 1.0,
-      "source": "telemetry:discipline",
-      "surprisal": 0.0,
-      "information_gain": 1.5e-05,
-      "intrinsic_reward": 7e-06,
-      "posterior_mean": 0.999951,
-      "posterior_variance": 1e-06,
-      "timestamp": "2026-12-05T02:20:28.424742+00:00"
-    },
-    {
-      "domain": "optimization",
-      "value": 0.666372,
+      "value": 0.98486,
       "source": "endogenous_probe",
       "surprisal": 0.0,
       "information_gain": 4e-06,
       "intrinsic_reward": 2e-06,
-      "posterior_mean": 0.666599,
+      "posterior_mean": 0.985276,
       "posterior_variance": 1e-06,
-      "timestamp": "2026-12-05T02:20:34.450679+00:00"
+      "timestamp": "2026-12-05T13:11:34.548855+00:00"
     },
     {
       "domain": "optimization",
       "value": 0.6875,
       "source": "telemetry:mastery",
-      "surprisal": 204.543055,
+      "surprisal": 197.858479,
       "information_gain": 1.5e-05,
-      "intrinsic_reward": 0.497575,
-      "posterior_mean": 0.6666,
+      "intrinsic_reward": 0.497493,
+      "posterior_mean": 0.667215,
       "posterior_variance": 1e-06,
-      "timestamp": "2026-12-05T02:20:48.265459+00:00"
+      "timestamp": "2026-12-05T13:11:45.763903+00:00"
     },
     {
       "domain": "distributed_systems",
-      "value": 0.997564,
+      "value": 0.997637,
       "source": "telemetry:success",
-      "surprisal": 71.304385,
+      "surprisal": 69.699408,
       "information_gain": 1.5e-05,
-      "intrinsic_reward": 0.493092,
-      "posterior_mean": 0.984901,
+      "intrinsic_reward": 0.492935,
+      "posterior_mean": 0.985276,
       "posterior_variance": 1e-06,
-      "timestamp": "2026-12-05T02:20:48.265482+00:00"
+      "timestamp": "2026-12-05T13:11:45.763923+00:00"
     },
     {
       "domain": "formal_logic",
@@ -641,31 +542,31 @@
       "surprisal": 0.0,
       "information_gain": 1.5e-05,
       "intrinsic_reward": 7e-06,
-      "posterior_mean": 0.999951,
+      "posterior_mean": 0.99995,
       "posterior_variance": 1e-06,
-      "timestamp": "2026-12-05T02:20:48.265496+00:00"
+      "timestamp": "2026-12-05T13:11:45.763933+00:00"
     },
     {
       "domain": "optimization",
       "value": 0.6875,
       "source": "telemetry:mastery",
-      "surprisal": 204.538676,
+      "surprisal": 197.854354,
       "information_gain": 1.5e-05,
-      "intrinsic_reward": 0.497575,
-      "posterior_mean": 0.6666,
+      "intrinsic_reward": 0.497493,
+      "posterior_mean": 0.667215,
       "posterior_variance": 1e-06,
-      "timestamp": "2026-12-05T02:21:08.170517+00:00"
+      "timestamp": "2026-12-05T13:12:00.057931+00:00"
     },
     {
       "domain": "distributed_systems",
-      "value": 0.997564,
+      "value": 0.997637,
       "source": "telemetry:success",
-      "surprisal": 71.302771,
+      "surprisal": 69.69787,
       "information_gain": 1.5e-05,
-      "intrinsic_reward": 0.493092,
-      "posterior_mean": 0.984901,
+      "intrinsic_reward": 0.492935,
+      "posterior_mean": 0.985277,
       "posterior_variance": 1e-06,
-      "timestamp": "2026-12-05T02:21:08.170539+00:00"
+      "timestamp": "2026-12-05T13:12:00.057952+00:00"
     },
     {
       "domain": "formal_logic",
@@ -674,31 +575,31 @@
       "surprisal": 0.0,
       "information_gain": 1.5e-05,
       "intrinsic_reward": 7e-06,
-      "posterior_mean": 0.999951,
+      "posterior_mean": 0.99995,
       "posterior_variance": 1e-06,
-      "timestamp": "2026-12-05T02:21:08.170554+00:00"
+      "timestamp": "2026-12-05T13:12:00.057962+00:00"
     },
     {
       "domain": "optimization",
       "value": 0.6875,
       "source": "telemetry:mastery",
-      "surprisal": 204.534298,
+      "surprisal": 197.850229,
       "information_gain": 1.5e-05,
-      "intrinsic_reward": 0.497575,
-      "posterior_mean": 0.666601,
+      "intrinsic_reward": 0.497493,
+      "posterior_mean": 0.667215,
       "posterior_variance": 1e-06,
-      "timestamp": "2026-12-05T02:21:27.920968+00:00"
+      "timestamp": "2026-12-05T13:12:14.309440+00:00"
     },
     {
       "domain": "distributed_systems",
-      "value": 0.997564,
+      "value": 0.997637,
       "source": "telemetry:success",
-      "surprisal": 71.301157,
+      "surprisal": 69.696332,
       "information_gain": 1.5e-05,
-      "intrinsic_reward": 0.493092,
-      "posterior_mean": 0.984902,
+      "intrinsic_reward": 0.492935,
+      "posterior_mean": 0.985277,
       "posterior_variance": 1e-06,
-      "timestamp": "2026-12-05T02:21:27.921028+00:00"
+      "timestamp": "2026-12-05T13:12:14.309461+00:00"
     },
     {
       "domain": "formal_logic",
@@ -707,31 +608,31 @@
       "surprisal": 0.0,
       "information_gain": 1.5e-05,
       "intrinsic_reward": 7e-06,
-      "posterior_mean": 0.999951,
+      "posterior_mean": 0.99995,
       "posterior_variance": 1e-06,
-      "timestamp": "2026-12-05T02:21:27.921046+00:00"
+      "timestamp": "2026-12-05T13:12:14.309472+00:00"
     },
     {
       "domain": "optimization",
       "value": 0.6875,
       "source": "telemetry:mastery",
-      "surprisal": 204.529919,
+      "surprisal": 197.846104,
       "information_gain": 1.5e-05,
-      "intrinsic_reward": 0.497575,
-      "posterior_mean": 0.666601,
+      "intrinsic_reward": 0.497493,
+      "posterior_mean": 0.667216,
       "posterior_variance": 1e-06,
-      "timestamp": "2026-12-05T02:21:48.100567+00:00"
+      "timestamp": "2026-12-05T13:12:28.650762+00:00"
     },
     {
       "domain": "distributed_systems",
-      "value": 0.997564,
+      "value": 0.997637,
       "source": "telemetry:success",
-      "surprisal": 71.299543,
+      "surprisal": 69.694794,
       "information_gain": 1.5e-05,
-      "intrinsic_reward": 0.493092,
-      "posterior_mean": 0.984902,
+      "intrinsic_reward": 0.492935,
+      "posterior_mean": 0.985277,
       "posterior_variance": 1e-06,
-      "timestamp": "2026-12-05T02:21:48.100590+00:00"
+      "timestamp": "2026-12-05T13:12:28.650781+00:00"
     },
     {
       "domain": "formal_logic",
@@ -740,31 +641,31 @@
       "surprisal": 0.0,
       "information_gain": 1.5e-05,
       "intrinsic_reward": 7e-06,
-      "posterior_mean": 0.999951,
+      "posterior_mean": 0.99995,
       "posterior_variance": 1e-06,
-      "timestamp": "2026-12-05T02:21:48.100604+00:00"
+      "timestamp": "2026-12-05T13:12:28.650791+00:00"
     },
     {
       "domain": "optimization",
       "value": 0.6875,
       "source": "telemetry:mastery",
-      "surprisal": 204.525541,
+      "surprisal": 197.841979,
       "information_gain": 1.5e-05,
-      "intrinsic_reward": 0.497575,
-      "posterior_mean": 0.666602,
+      "intrinsic_reward": 0.497493,
+      "posterior_mean": 0.667216,
       "posterior_variance": 1e-06,
-      "timestamp": "2026-12-05T02:22:07.816354+00:00"
+      "timestamp": "2026-12-05T13:12:42.850465+00:00"
     },
     {
       "domain": "distributed_systems",
-      "value": 0.997564,
+      "value": 0.997637,
       "source": "telemetry:success",
-      "surprisal": 71.29793,
+      "surprisal": 69.693256,
       "information_gain": 1.5e-05,
-      "intrinsic_reward": 0.493092,
-      "posterior_mean": 0.984902,
+      "intrinsic_reward": 0.492934,
+      "posterior_mean": 0.985277,
       "posterior_variance": 1e-06,
-      "timestamp": "2026-12-05T02:22:07.816377+00:00"
+      "timestamp": "2026-12-05T13:12:42.850486+00:00"
     },
     {
       "domain": "formal_logic",
@@ -773,31 +674,31 @@
       "surprisal": 0.0,
       "information_gain": 1.5e-05,
       "intrinsic_reward": 7e-06,
-      "posterior_mean": 0.999951,
+      "posterior_mean": 0.99995,
       "posterior_variance": 1e-06,
-      "timestamp": "2026-12-05T02:22:07.816390+00:00"
+      "timestamp": "2026-12-05T13:12:42.850497+00:00"
     },
     {
       "domain": "optimization",
       "value": 0.6875,
       "source": "telemetry:mastery",
-      "surprisal": 204.521163,
+      "surprisal": 197.837855,
       "information_gain": 1.5e-05,
-      "intrinsic_reward": 0.497575,
-      "posterior_mean": 0.666602,
+      "intrinsic_reward": 0.497493,
+      "posterior_mean": 0.667217,
       "posterior_variance": 1e-06,
-      "timestamp": "2026-12-05T02:22:27.719870+00:00"
+      "timestamp": "2026-12-05T13:12:57.009995+00:00"
     },
     {
       "domain": "distributed_systems",
-      "value": 0.997564,
+      "value": 0.997637,
       "source": "telemetry:success",
-      "surprisal": 71.296316,
+      "surprisal": 69.691719,
       "information_gain": 1.5e-05,
-      "intrinsic_reward": 0.493092,
-      "posterior_mean": 0.984903,
+      "intrinsic_reward": 0.492934,
+      "posterior_mean": 0.985278,
       "posterior_variance": 1e-06,
-      "timestamp": "2026-12-05T02:22:27.719891+00:00"
+      "timestamp": "2026-12-05T13:12:57.010016+00:00"
     },
     {
       "domain": "formal_logic",
@@ -806,31 +707,31 @@
       "surprisal": 0.0,
       "information_gain": 1.5e-05,
       "intrinsic_reward": 7e-06,
-      "posterior_mean": 0.999951,
+      "posterior_mean": 0.99995,
       "posterior_variance": 1e-06,
-      "timestamp": "2026-12-05T02:22:27.719905+00:00"
+      "timestamp": "2026-12-05T13:12:57.010026+00:00"
     },
     {
       "domain": "optimization",
       "value": 0.6875,
       "source": "telemetry:mastery",
-      "surprisal": 204.516786,
+      "surprisal": 197.833731,
       "information_gain": 1.5e-05,
-      "intrinsic_reward": 0.497575,
-      "posterior_mean": 0.666602,
+      "intrinsic_reward": 0.497493,
+      "posterior_mean": 0.667217,
       "posterior_variance": 1e-06,
-      "timestamp": "2026-12-05T02:22:47.590746+00:00"
+      "timestamp": "2026-12-05T13:13:11.892849+00:00"
     },
     {
       "domain": "distributed_systems",
-      "value": 0.997564,
+      "value": 0.997637,
       "source": "telemetry:success",
-      "surprisal": 71.294702,
+      "surprisal": 69.690181,
       "information_gain": 1.5e-05,
-      "intrinsic_reward": 0.493091,
-      "posterior_mean": 0.984903,
+      "intrinsic_reward": 0.492934,
+      "posterior_mean": 0.985278,
       "posterior_variance": 1e-06,
-      "timestamp": "2026-12-05T02:22:47.590769+00:00"
+      "timestamp": "2026-12-05T13:13:11.892867+00:00"
     },
     {
       "domain": "formal_logic",
@@ -839,31 +740,31 @@
       "surprisal": 0.0,
       "information_gain": 1.5e-05,
       "intrinsic_reward": 7e-06,
-      "posterior_mean": 0.999951,
+      "posterior_mean": 0.99995,
       "posterior_variance": 1e-06,
-      "timestamp": "2026-12-05T02:22:47.590784+00:00"
+      "timestamp": "2026-12-05T13:13:11.892878+00:00"
     },
     {
       "domain": "optimization",
       "value": 0.6875,
       "source": "telemetry:mastery",
-      "surprisal": 204.512408,
+      "surprisal": 197.829606,
       "information_gain": 1.5e-05,
-      "intrinsic_reward": 0.497575,
-      "posterior_mean": 0.666603,
+      "intrinsic_reward": 0.497493,
+      "posterior_mean": 0.667217,
       "posterior_variance": 1e-06,
-      "timestamp": "2026-12-05T02:23:07.526355+00:00"
+      "timestamp": "2026-12-05T13:13:26.502350+00:00"
     },
     {
       "domain": "distributed_systems",
-      "value": 0.997564,
+      "value": 0.997637,
       "source": "telemetry:success",
-      "surprisal": 71.293089,
+      "surprisal": 69.688643,
       "information_gain": 1.5e-05,
-      "intrinsic_reward": 0.493091,
-      "posterior_mean": 0.984903,
+      "intrinsic_reward": 0.492934,
+      "posterior_mean": 0.985278,
       "posterior_variance": 1e-06,
-      "timestamp": "2026-12-05T02:23:07.526378+00:00"
+      "timestamp": "2026-12-05T13:13:26.502371+00:00"
     },
     {
       "domain": "formal_logic",
@@ -872,31 +773,31 @@
       "surprisal": 0.0,
       "information_gain": 1.5e-05,
       "intrinsic_reward": 7e-06,
-      "posterior_mean": 0.999951,
+      "posterior_mean": 0.99995,
       "posterior_variance": 1e-06,
-      "timestamp": "2026-12-05T02:23:07.526393+00:00"
+      "timestamp": "2026-12-05T13:13:26.502399+00:00"
     },
     {
       "domain": "optimization",
       "value": 0.6875,
       "source": "telemetry:mastery",
-      "surprisal": 204.508031,
+      "surprisal": 197.825482,
       "information_gain": 1.5e-05,
-      "intrinsic_reward": 0.497574,
-      "posterior_mean": 0.666603,
+      "intrinsic_reward": 0.497493,
+      "posterior_mean": 0.667218,
       "posterior_variance": 1e-06,
-      "timestamp": "2026-12-05T02:23:27.239904+00:00"
+      "timestamp": "2026-12-05T13:13:40.760482+00:00"
     },
     {
       "domain": "distributed_systems",
-      "value": 0.997564,
+      "value": 0.997637,
       "source": "telemetry:success",
-      "surprisal": 71.291475,
+      "surprisal": 69.687106,
       "information_gain": 1.5e-05,
-      "intrinsic_reward": 0.493091,
-      "posterior_mean": 0.984903,
+      "intrinsic_reward": 0.492934,
+      "posterior_mean": 0.985278,
       "posterior_variance": 1e-06,
-      "timestamp": "2026-12-05T02:23:27.239925+00:00"
+      "timestamp": "2026-12-05T13:13:40.760505+00:00"
     },
     {
       "domain": "formal_logic",
@@ -905,9 +806,108 @@
       "surprisal": 0.0,
       "information_gain": 1.5e-05,
       "intrinsic_reward": 7e-06,
-      "posterior_mean": 0.999951,
+      "posterior_mean": 0.99995,
       "posterior_variance": 1e-06,
-      "timestamp": "2026-12-05T02:23:27.239939+00:00"
+      "timestamp": "2026-12-05T13:13:40.760515+00:00"
+    },
+    {
+      "domain": "optimization",
+      "value": 0.6875,
+      "source": "telemetry:mastery",
+      "surprisal": 197.821359,
+      "information_gain": 1.5e-05,
+      "intrinsic_reward": 0.497492,
+      "posterior_mean": 0.667218,
+      "posterior_variance": 1e-06,
+      "timestamp": "2026-12-05T13:13:54.996726+00:00"
+    },
+    {
+      "domain": "distributed_systems",
+      "value": 0.997637,
+      "source": "telemetry:success",
+      "surprisal": 69.685568,
+      "information_gain": 1.5e-05,
+      "intrinsic_reward": 0.492934,
+      "posterior_mean": 0.985279,
+      "posterior_variance": 1e-06,
+      "timestamp": "2026-12-05T13:13:54.996745+00:00"
+    },
+    {
+      "domain": "formal_logic",
+      "value": 1.0,
+      "source": "telemetry:discipline",
+      "surprisal": 0.0,
+      "information_gain": 1.5e-05,
+      "intrinsic_reward": 7e-06,
+      "posterior_mean": 0.99995,
+      "posterior_variance": 1e-06,
+      "timestamp": "2026-12-05T13:13:54.996756+00:00"
+    },
+    {
+      "domain": "optimization",
+      "value": 0.6875,
+      "source": "telemetry:mastery",
+      "surprisal": 197.817235,
+      "information_gain": 1.5e-05,
+      "intrinsic_reward": 0.497492,
+      "posterior_mean": 0.667219,
+      "posterior_variance": 1e-06,
+      "timestamp": "2026-12-05T13:14:09.429863+00:00"
+    },
+    {
+      "domain": "distributed_systems",
+      "value": 0.997637,
+      "source": "telemetry:success",
+      "surprisal": 69.684031,
+      "information_gain": 1.5e-05,
+      "intrinsic_reward": 0.492934,
+      "posterior_mean": 0.985279,
+      "posterior_variance": 1e-06,
+      "timestamp": "2026-12-05T13:14:09.429885+00:00"
+    },
+    {
+      "domain": "formal_logic",
+      "value": 1.0,
+      "source": "telemetry:discipline",
+      "surprisal": 0.0,
+      "information_gain": 1.5e-05,
+      "intrinsic_reward": 7e-06,
+      "posterior_mean": 0.99995,
+      "posterior_variance": 1e-06,
+      "timestamp": "2026-12-05T13:14:09.429896+00:00"
+    },
+    {
+      "domain": "optimization",
+      "value": 0.6875,
+      "source": "telemetry:mastery",
+      "surprisal": 197.813111,
+      "information_gain": 1.5e-05,
+      "intrinsic_reward": 0.497492,
+      "posterior_mean": 0.667219,
+      "posterior_variance": 1e-06,
+      "timestamp": "2026-12-05T13:14:23.937356+00:00"
+    },
+    {
+      "domain": "distributed_systems",
+      "value": 0.997637,
+      "source": "telemetry:success",
+      "surprisal": 69.682494,
+      "information_gain": 1.5e-05,
+      "intrinsic_reward": 0.492933,
+      "posterior_mean": 0.985279,
+      "posterior_variance": 1e-06,
+      "timestamp": "2026-12-05T13:14:23.937400+00:00"
+    },
+    {
+      "domain": "formal_logic",
+      "value": 1.0,
+      "source": "telemetry:discipline",
+      "surprisal": 0.0,
+      "information_gain": 1.5e-05,
+      "intrinsic_reward": 7e-06,
+      "posterior_mean": 0.99995,
+      "posterior_variance": 1e-06,
+      "timestamp": "2026-12-05T13:14:23.937414+00:00"
     }
   ],
   "hypotheses": [
