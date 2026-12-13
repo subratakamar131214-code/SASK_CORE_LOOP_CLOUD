@@ -1690,6 +1690,16 @@ class AutomationKernel:
         cycle_details: Dict[str, Any] = {}
         error_count = 0
 
+        # Surface any pending operator review items at the top of cycle logs.
+        try:
+            from telos_v2 import emergency_inbox_header  # type: ignore[import-not-found]
+
+            inbox_header = emergency_inbox_header(self.workspace_root)
+            if inbox_header:
+                logger.warning(inbox_header)
+        except Exception as exc:  # pragma: no cover - surfacing must never be fatal
+            logger.debug(f"Emergency inbox header unavailable: {exc}")
+
         try:
             # 1. Reconnaissance: Environment & Module Integrity
             self.telos.update_status("env_check", MilestoneStatus.RUNNING)
@@ -2170,6 +2180,22 @@ class AutomationKernel:
                 details["fiction_to_engineering"] = compiler_engine.get_telemetry()
         except Exception as exc:  # pragma: no cover - provider/sensor status is advisory
             logger.warning(f"Provider/sensor telemetry failed: {exc}")
+        # End-of-cycle research archiving: score outputs, dedupe by SHA-256, and
+        # file them into the three-tier vault without any manual command.
+        try:
+            archivist = self.curiosity if self.curiosity is not None else None
+            if archivist is not None and hasattr(archivist, "archive_cycle"):
+                details["research_vault"] = archivist.archive_cycle(
+                    self.current_cycle, details, success=success
+                )
+            else:
+                from telos_v2 import archive_cycle_outputs  # type: ignore[import-not-found]
+
+                details["research_vault"] = archive_cycle_outputs(
+                    self.workspace_root, self.current_cycle, details, success=success
+                )
+        except Exception as exc:  # pragma: no cover - archiving must never be fatal
+            logger.warning(f"Research vault archiving failed: {exc}")
         self.last_cycle_telemetry = self._finish_cycle_recorder(success, details)
         if self.extensions_enabled:
             try:

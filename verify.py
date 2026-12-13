@@ -275,6 +275,69 @@ class VerificationRunner:
         suite = loader.loadTestsFromTestCase(NoveltyVaultTests)
         return self.run_suite(suite)
 
+    def run_crypto_audit_gate(
+        self,
+        paths: Optional[Iterable[str]] = None,
+    ) -> VerificationReport:
+        """Fail verification when the local crypto scan reports HIGH findings.
+
+        The gate is scoped to the local security-sensitive packages by default
+        (``crypto_audit/`` and ``research_vaults/``) so unrelated core modules
+        that legitimately use ``random`` for non-cryptographic purposes do not
+        trip it. Pass ``paths`` to widen the scan.
+        """
+        root = Path(__file__).resolve().parent
+        default_paths = [root / "crypto_audit", root / "research_vaults"]
+        targets = [Path(item) for item in (paths or default_paths)]
+        targets = [target for target in targets if target.exists()]
+
+        try:
+            from crypto_audit import static_scanner  # type: ignore[import-not-found]
+        except Exception as exc:
+            return VerificationReport(
+                total_checks=1,
+                passed_checks=0,
+                failed_checks=1,
+                errors=[f"[crypto-audit] scanner unavailable: {type(exc).__name__}: {exc}"],
+                details={"engine": "crypto_audit", "available": False},
+            )
+
+        if not targets:
+            return VerificationReport(
+                total_checks=1,
+                passed_checks=1,
+                failed_checks=0,
+                details={"engine": "crypto_audit", "available": True, "scanned": 0},
+            )
+
+        report = static_scanner.scan(targets, use_bandit=False)
+        findings = report.get("findings") or []
+        high = [
+            item
+            for item in findings
+            if str(item.get("severity", "")).upper() == static_scanner.HIGH
+        ]
+        total_checks = max(1, int(report.get("files_scanned", 0))) + 1
+        failed_checks = min(len(high), total_checks)
+        errors = [
+            f"[crypto-audit] HIGH {item.get('rule')} "
+            f"{item.get('path')}:{item.get('line')} — {item.get('message')}"
+            for item in high
+        ]
+        return VerificationReport(
+            total_checks=total_checks,
+            passed_checks=total_checks - failed_checks,
+            failed_checks=failed_checks,
+            errors=errors,
+            details={
+                "engine": "crypto_audit",
+                "available": True,
+                "scanned": int(report.get("files_scanned", 0)),
+                "counts": report.get("counts"),
+                "high_findings": len(high),
+            },
+        )
+
     def run_diff_scoped(
         self,
         changed_files: Iterable[str],
@@ -421,6 +484,24 @@ class VerificationRunner:
             "passed": vault_report.passed_checks,
             "failed": vault_report.failed_checks,
             "duration_seconds": vault_report.duration_seconds,
+        }
+
+        crypto_report = self.run_crypto_audit_gate()
+        consensus.total_checks += crypto_report.total_checks
+        consensus.passed_checks += crypto_report.passed_checks
+        consensus.failed_checks += crypto_report.failed_checks
+        consensus.errors.extend(
+            f"[crypto-audit] {error}" for error in crypto_report.errors
+        )
+        consensus.duration_seconds = round(
+            consensus.duration_seconds + crypto_report.duration_seconds, 4
+        )
+        consensus.details["crypto_audit_gate"] = {
+            "total": crypto_report.total_checks,
+            "passed": crypto_report.passed_checks,
+            "failed": crypto_report.failed_checks,
+            "duration_seconds": crypto_report.duration_seconds,
+            "high_findings": crypto_report.details.get("high_findings"),
         }
 
         ratchet_info = self.gate.evaluate(consensus, depth=depth)
@@ -3763,12 +3844,9 @@ class ZeroTrustPipelineTests(unittest.TestCase):
         self.assertEqual(verdict.reason_code, "smt_unknown")
 
     def test_tier3_missing_solver_fails_closed_on_critical(self) -> None:
+        import sys
+
         pipeline = self._make_pipeline()
-        try:
-            import z3  # noqa: F401  # type: ignore[import]
-            self.skipTest("z3 is installed; missing-solver path cannot be exercised")
-        except Exception:
-            pass
         spec = CandidateSpec(
             module_source="def solve(x):\n    return x + 1\n",
             cases=[[1]],
@@ -3776,7 +3854,19 @@ class ZeroTrustPipelineTests(unittest.TestCase):
             critical=True,
             invariants=[{"name": "always", "assumptions": [], "claim": "d >= 0"}],
         )
-        verdict = pipeline.evaluate(spec)
+        # Simulate a missing solver deterministically, whether or not z3 is
+        # installed: ``None`` in sys.modules makes ``import z3`` raise ImportError.
+        had_z3 = "z3" in sys.modules
+        saved_z3 = sys.modules.get("z3")
+        sys.modules["z3"] = None  # type: ignore[assignment]
+        try:
+            verdict = pipeline.evaluate(spec)
+        finally:
+            if had_z3:
+                sys.modules["z3"] = saved_z3  # type: ignore[assignment]
+            else:
+                sys.modules.pop("z3", None)
+        self.assertFalse(verdict.passed)
         self.assertFalse(verdict.passed)
         self.assertEqual(verdict.reason_code, "formal_solver_unavailable")
 

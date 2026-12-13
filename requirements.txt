@@ -6,3 +6,12 @@ fastmcp>=2.12,<3
 # AES-256-GCM for the optional SASK_VAULT_KEY encrypted cycle memory
 # (novelty_vault.py degrades to local-only quarantine when absent).
 cryptography>=42
+
+# Local defensive crypto auditing and research vaults
+pytest>=8
+# Z3 bit-vector constant-time checks. The floor stays low so older interpreters
+# (3.11+) resolve an older wheel while 3.14 resolves a current one; installing
+# nothing is also fine because crypto_audit.formal_verifier falls back to its
+# pure-Python state-machine checker when the solver is missing or broken.
+z3-solver>=4.12; python_version >= "3.8"
+bandit>=1.7

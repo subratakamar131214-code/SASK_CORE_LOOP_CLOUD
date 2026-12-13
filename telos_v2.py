@@ -1339,6 +1339,23 @@ class EpistemicCuriosityEngine:
         tmp_path.replace(self.state_path)
         return self.state_path
 
+    # ------------------------------------------------------------------
+    # End-of-cycle research archiving
+    # ------------------------------------------------------------------
+
+    def archive_cycle(
+        self,
+        cycle: int,
+        details: Dict[str, Any],
+        *,
+        success: bool = True,
+    ) -> Dict[str, Any]:
+        """Route this cycle's outputs into the three-tier research vault."""
+        root = self.state_path.parent if self.state_path else Path.cwd()
+        result = archive_cycle_outputs(root, cycle, details, success=success)
+        self._last_archive = result
+        return result
+
     def _load(self) -> None:
         if self.state_path is None or not self.state_path.is_file():
             return
@@ -1350,3 +1367,52 @@ class EpistemicCuriosityEngine:
 
 # Backwards-friendly alias
 CuriosityEngine = EpistemicCuriosityEngine
+
+
+# ---------------------------------------------------------------------------
+# End-of-cycle hooks (research vault archiving + operator alert surfacing)
+# ---------------------------------------------------------------------------
+
+
+def archive_cycle_outputs(
+    root: Path | str,
+    cycle: int,
+    details: Dict[str, Any],
+    *,
+    success: bool = True,
+) -> Dict[str, Any]:
+    """Score and file one completed cycle's outputs into ``research_vaults/``.
+
+    Invoked automatically by the core loop at the end of every cycle. Failures
+    degrade to an ``{"available": False, ...}`` record instead of breaking the
+    cycle.
+    """
+    try:
+        from research_vaults import route_cycle_outputs  # type: ignore[import-not-found]
+    except Exception as exc:  # pragma: no cover - optional outer-ring package
+        logger.warning("Research vaults unavailable: %s", exc)
+        return {"available": False, "reason": f"{type(exc).__name__}: {exc}"}
+    try:
+        result = route_cycle_outputs(
+            root=root,
+            cycle=cycle,
+            details=details or {},
+            success=success,
+        )
+    except Exception as exc:  # pragma: no cover - archiving must never be fatal
+        logger.warning("Research vault routing failed: %s", exc)
+        return {"available": False, "reason": f"{type(exc).__name__}: {exc}"}
+    return {"available": True, **result}
+
+
+def emergency_inbox_header(root: Path | str) -> str:
+    """Pending operator-review banner for the top of cycle logs ('' when clear)."""
+    try:
+        from crypto_audit.emergency_inbox import EmergencyInbox  # type: ignore[import-not-found]
+    except Exception:  # pragma: no cover - optional package
+        return ""
+    try:
+        return EmergencyInbox(root).cycle_header()
+    except Exception as exc:  # pragma: no cover - surfacing must never be fatal
+        logger.debug("Emergency inbox unreadable: %s", exc)
+        return ""
