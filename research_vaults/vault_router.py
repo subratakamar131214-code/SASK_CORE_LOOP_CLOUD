@@ -120,6 +120,12 @@ def _normalise(record: Mapping[str, Any]) -> Dict[str, Any]:
         "details": dict(details),
         "tier": tier,
     }
+    if "verification_coverage" in record:
+        normalised["verification_coverage"] = str(record["verification_coverage"])
+    if isinstance(record.get("bounds"), _MappingABC):
+        normalised["bounds"] = dict(record["bounds"])
+    if "precision_tier" in record:
+        normalised["precision_tier"] = str(record["precision_tier"])
     normalised["hash"] = content_hash(normalised)
     return normalised
 

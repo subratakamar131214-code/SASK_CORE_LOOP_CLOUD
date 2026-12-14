@@ -174,3 +174,137 @@ def run_all(iterations: int = 2000) -> Dict[str, Any]:
         "ok": bool(mr_check["ok"] and pow_check["ok"] and hash_check["ok"]),
         "timings": timings,
     }
+
+
+# ---------------------------------------------------------------------------
+# Specialist Solver Portfolio & Promotion Gates (Turing / Rice Push)
+# ---------------------------------------------------------------------------
+
+
+class SpecialistSolverRegistry:
+    """Maintains verified specialist solvers across absolute_peak, sweet_spot, good_enough tiers."""
+
+    TIERS: Tuple[str, ...] = ("absolute_peak", "sweet_spot", "good_enough")
+
+    def __init__(self) -> None:
+        self._solvers: Dict[str, Dict[str, Any]] = {}
+        self.promotion_log: List[Dict[str, Any]] = []
+
+    def register_candidate(
+        self,
+        name: str,
+        *,
+        tier: str,
+        capabilities: Sequence[str],
+        solver_fn: Callable[..., Any],
+        verifier_fn: Callable[[Callable[..., Any]], bool],
+        max_latency_ms: float = 100.0,
+    ) -> Dict[str, Any]:
+        """Benchmark & verify a candidate specialist solver before promoting it."""
+        if tier not in self.TIERS:
+            entry = {"promoted": False, "name": name, "reason": f"invalid_tier:{tier}"}
+            self.promotion_log.append(entry)
+            return entry
+
+        t0 = time.perf_counter()
+        try:
+            verified = bool(verifier_fn(solver_fn))
+        except Exception as exc:
+            entry = {
+                "promoted": False,
+                "name": name,
+                "reason": f"verifier_exception:{type(exc).__name__}",
+            }
+            self.promotion_log.append(entry)
+            return entry
+        elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 4)
+
+        if not verified:
+            entry = {
+                "promoted": False,
+                "name": name,
+                "tier": tier,
+                "elapsed_ms": elapsed_ms,
+                "reason": "verification_failed",
+            }
+            self.promotion_log.append(entry)
+            return entry
+
+        if elapsed_ms > float(max_latency_ms):
+            entry = {
+                "promoted": False,
+                "name": name,
+                "tier": tier,
+                "elapsed_ms": elapsed_ms,
+                "reason": f"latency_exceeded:{elapsed_ms}>{max_latency_ms}",
+            }
+            self.promotion_log.append(entry)
+            return entry
+
+        self._solvers[name] = {
+            "name": name,
+            "tier": tier,
+            "capabilities": tuple(str(c) for c in capabilities),
+            "solver_fn": solver_fn,
+            "elapsed_ms": elapsed_ms,
+        }
+        entry = {
+            "promoted": True,
+            "name": name,
+            "tier": tier,
+            "capabilities": list(capabilities),
+            "elapsed_ms": elapsed_ms,
+        }
+        self.promotion_log.append(entry)
+        return entry
+
+    def solve_with_cascade(
+        self,
+        capability: str,
+        *args: Any,
+        validator: Optional[Callable[[Any], bool]] = None,
+        **kwargs: Any,
+    ) -> Dict[str, Any]:
+        """Match capability and cascade from absolute_peak -> sweet_spot -> good_enough."""
+        attempts: List[Dict[str, Any]] = []
+        for tier in self.TIERS:
+            matches = [
+                s
+                for s in self._solvers.values()
+                if s["tier"] == tier and capability in s["capabilities"]
+            ]
+            for solver in matches:
+                t0 = time.perf_counter()
+                try:
+                    value = solver["solver_fn"](*args, **kwargs)
+                    ok = True if validator is None else bool(validator(value))
+                    elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 4)
+                    attempts.append(
+                        {"name": solver["name"], "tier": tier, "ok": ok, "elapsed_ms": elapsed_ms}
+                    )
+                    if ok:
+                        return {
+                            "ok": True,
+                            "solver": solver["name"],
+                            "tier": tier,
+                            "value": value,
+                            "degraded": tier != "absolute_peak",
+                            "attempts": attempts,
+                        }
+                except Exception as exc:
+                    attempts.append(
+                        {
+                            "name": solver["name"],
+                            "tier": tier,
+                            "ok": False,
+                            "reason": f"{type(exc).__name__}: {exc}"[:160],
+                        }
+                    )
+        return {
+            "ok": False,
+            "solver": None,
+            "tier": "good_enough",
+            "value": None,
+            "degraded": True,
+            "attempts": attempts,
+        }

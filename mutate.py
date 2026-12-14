@@ -804,3 +804,123 @@ class EngineeringMethodSearch:
         return cls._compiler().route_plan(
             plan, root=root, confidence=confidence, now=now
         )
+
+
+class ConstraintGuidedMutator:
+    """Counterexample-guided (CEGAR) and watchdog-guarded mutator for v2.0-autonomy.
+
+    Pairs AST mutations with deterministic static/formal checks
+    (``crypto_audit.static_scanner``, ``crypto_audit.formal_verifier``),
+    runtime timeout/stall watchdogs, OOD/heuristic disagreement detection,
+    and controlled axiom extension.
+    """
+
+    @classmethod
+    def cegar_refine(
+        cls,
+        initial_source: str,
+        *,
+        candidate_transforms: Sequence[Callable[[str], str]],
+        predicate: Optional[Callable[[str], Tuple[bool, Optional[str]]]] = None,
+        timeout_seconds: float = 5.0,
+        max_iterations: int = 8,
+    ) -> Dict[str, Any]:
+        """Run a bounded counterexample-guided refinement loop over source code."""
+        import time as _time
+
+        deadline = _time.monotonic() + max(0.05, float(timeout_seconds))
+        current = initial_source
+        history: List[Dict[str, Any]] = []
+        counterexamples: List[str] = []
+
+        for step in range(min(max(1, int(max_iterations)), len(candidate_transforms) + 1)):
+            if _time.monotonic() >= deadline:
+                return {
+                    "ok": False,
+                    "source": current,
+                    "reason": "watchdog_timeout",
+                    "iterations": step,
+                    "counterexamples": counterexamples,
+                    "history": history,
+                }
+
+            # 1. Syntax & static security check
+            if not CodeMutator.ensure_valid_syntax(current):
+                counterexamples.append(f"step_{step}:syntax_error")
+            else:
+                high_findings: List[str] = []
+                try:
+                    from crypto_audit import static_scanner  # type: ignore[import]
+
+                    findings = static_scanner.scan_source("mutated_candidate.py", current)
+                    high_findings = [
+                        f"{f.rule}:{f.line}" for f in findings if f.severity == static_scanner.HIGH
+                    ]
+                except Exception:
+                    high_findings = []
+
+                if high_findings:
+                    counterexamples.append(f"step_{step}:static_high:{high_findings[0]}")
+                elif predicate is None:
+                    history.append({"step": step, "ok": True})
+                    return {
+                        "ok": True,
+                        "source": current,
+                        "iterations": step + 1,
+                        "counterexamples": counterexamples,
+                        "history": history,
+                    }
+                else:
+                    ok, cx = predicate(current)
+                    history.append({"step": step, "ok": bool(ok), "counterexample": cx})
+                    if ok:
+                        return {
+                            "ok": True,
+                            "source": current,
+                            "iterations": step + 1,
+                            "counterexamples": counterexamples,
+                            "history": history,
+                        }
+                    if cx:
+                        counterexamples.append(str(cx))
+
+            if step < len(candidate_transforms):
+                try:
+                    current = candidate_transforms[step](current)
+                except Exception as exc:
+                    counterexamples.append(f"step_{step}:transform_error:{type(exc).__name__}")
+            else:
+                break
+
+        return {
+            "ok": False,
+            "source": current,
+            "reason": "max_iterations_or_transforms_exhausted",
+            "iterations": len(history),
+            "counterexamples": counterexamples,
+            "history": history,
+        }
+
+    @staticmethod
+    def extend_axioms_safely(
+        axioms: Sequence[Tuple[str, str]],
+        *,
+        consistency_check: Optional[Callable[[Dict[str, Any]], bool]] = None,
+    ) -> Dict[str, Any]:
+        """Register controlled axioms/rules via crypto_audit.formal_verifier."""
+        from crypto_audit.formal_verifier import ControlledAxiomRegistry  # type: ignore[import]
+
+        registry = ControlledAxiomRegistry()
+        accepted: List[str] = []
+        rejected: List[Dict[str, Any]] = []
+        for name, statement in axioms:
+            res = registry.register(name, statement, consistency_check=consistency_check)
+            if res.get("accepted"):
+                accepted.append(name)
+            else:
+                rejected.append(res)
+        return {
+            "accepted": accepted,
+            "rejected": rejected,
+            "total_registered": len(registry.list_axioms()),
+        }

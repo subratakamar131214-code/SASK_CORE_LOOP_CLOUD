@@ -109,6 +109,27 @@ def _pid_alive(pid: int) -> bool:
         pass
     if os.name == "nt":
         try:
+            import ctypes
+            from ctypes import wintypes
+
+            SYNCHRONIZE = 0x00100000
+            PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+            STILL_ACTIVE = 259
+            kernel32 = ctypes.windll.kernel32
+            handle = kernel32.OpenProcess(
+                SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid)
+            )
+            if handle:
+                try:
+                    code = wintypes.DWORD()
+                    if kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                        return code.value == STILL_ACTIVE
+                    return True
+                finally:
+                    kernel32.CloseHandle(handle)
+        except Exception:
+            pass
+        try:
             output = subprocess.run(
                 ["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
                 capture_output=True,
@@ -169,6 +190,20 @@ def _kill_tree(pid: int) -> bool:
     if pid <= 0:
         return False
     if os.name == "nt":
+        try:
+            import ctypes
+
+            PROCESS_TERMINATE = 0x0001
+            kernel32 = ctypes.windll.kernel32
+            handle = kernel32.OpenProcess(PROCESS_TERMINATE, False, int(pid))
+            if handle:
+                try:
+                    if kernel32.TerminateProcess(handle, 1):
+                        return True
+                finally:
+                    kernel32.CloseHandle(handle)
+        except Exception:
+            pass
         try:
             result = subprocess.run(
                 ["taskkill", "/PID", str(pid), "/T", "/F"],

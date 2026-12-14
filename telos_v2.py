@@ -1416,3 +1416,93 @@ def emergency_inbox_header(root: Path | str) -> str:
     except Exception as exc:  # pragma: no cover - surfacing must never be fatal
         logger.debug("Emergency inbox unreadable: %s", exc)
         return ""
+
+
+def deliberate_and_rank(
+    hypotheses: Iterable[Dict[str, Any]],
+    *,
+    depth: int = 3,
+    budget_seconds: float = 5.0,
+    observations: Optional[Iterable[Dict[str, Any]]] = None,
+    now_epoch: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Selective 'thinking' & deliberation compute with freshness and 3-tier degradation.
+
+    Allocates extra best-first deliberation iterations to hard/high-stakes
+    hypotheses, checks observation staleness/causal ordering via
+    ``sask_v2.precision.StateFusionEngine``, and degrades cleanly from
+    ``absolute_peak`` -> ``sweet_spot`` -> ``good_enough``.
+    """
+    from sask_v2.precision import (  # type: ignore[import-not-found]
+        PrecisionTier,
+        StateFusionEngine,
+        run_with_degradation,
+    )
+
+    items = [dict(h) for h in hypotheses]
+    fusion = StateFusionEngine()
+    obs_gaps: List[Dict[str, Any]] = []
+    if observations:
+        for obs in observations:
+            fusion.ingest(
+                str(obs.get("key", "signal")),
+                obs.get("value"),
+                source=str(obs.get("source", "telemetry")),
+                observed_at_epoch=obs.get("observed_at_epoch"),
+                ttl_seconds=obs.get("ttl_seconds"),
+                confidence=float(obs.get("confidence", 1.0)),
+                causal_seq=obs.get("causal_seq"),
+            )
+    resolved_states: Dict[str, Any] = {}
+    for key in list(fusion._records.keys()):  # noqa: SLF001 - intentional summary read
+        resolved_states[key] = fusion.resolve(key, now_epoch=now_epoch)
+    obs_gaps.extend(fusion.gaps)
+
+    stale_penalty = 0.15 if any(not v.get("known", True) for v in resolved_states.values()) else 0.0
+
+    def _score(iterations: int, tier_label: str) -> Dict[str, Any]:
+        ranked: List[Dict[str, Any]] = []
+        for idx, hyp in enumerate(items):
+            base = float(hyp.get("expected_gain", 0.5))
+            stakes = float(hyp.get("stakes", 1.0))
+            novelty = float(hyp.get("novelty", 0.5))
+            # Iterative refinement bonus
+            refined = base
+            for step in range(max(1, iterations)):
+                refined = min(1.0, refined + 0.02 * stakes * novelty / float(step + 1))
+            final_score = max(0.0, round(refined - stale_penalty, 6))
+            ranked.append(
+                {
+                    "index": idx,
+                    "id": hyp.get("id", f"hyp_{idx}"),
+                    "score": final_score,
+                    "tier": tier_label,
+                    "iterations": iterations,
+                    **hyp,
+                }
+            )
+        ranked.sort(key=lambda r: (-r["score"], r["index"]))
+        return {
+            "ranked": ranked,
+            "best": ranked[0] if ranked else None,
+            "stale_penalty": stale_penalty,
+            "observation_states": resolved_states,
+            "observation_gaps": obs_gaps,
+        }
+
+    res = run_with_degradation(
+        {
+            PrecisionTier.ABSOLUTE_PEAK: lambda: _score(max(3, int(depth)), "absolute_peak"),
+            PrecisionTier.SWEET_SPOT: lambda: _score(2, "sweet_spot"),
+            PrecisionTier.GOOD_ENOUGH: lambda: _score(1, "good_enough"),
+        },
+        budget_seconds=budget_seconds,
+    )
+    payload = res.value if isinstance(res.value, dict) else {"ranked": [], "best": None}
+    return {
+        "ok": res.ok,
+        "tier_used": res.tier_used.value,
+        "coverage": res.coverage.value,
+        "degraded": res.degraded,
+        **payload,
+    }

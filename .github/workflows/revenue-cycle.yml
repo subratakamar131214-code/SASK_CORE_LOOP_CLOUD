@@ -1,0 +1,63 @@
+name: SASK v2.0-autonomy Bounded Cycle
+
+on:
+  workflow_dispatch:
+    inputs:
+      max_cycles:
+        description: 'Bounded iteration cap per run (1-10)'
+        required: false
+        default: '1'
+        type: string
+      window_minutes:
+        description: 'Wall-clock execution cap in minutes'
+        required: false
+        default: '15'
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sask-bounded-cycle
+  cancel-in-progress: false
+
+jobs:
+  bounded-cycle:
+    name: Bounded Zero-Spend Autonomy Cycle
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      SASK_ZERO_PAID_SPEND: "1"
+      SASK_MAX_BUDGET_USD: "0.00"
+      SASK_REDACT_SECRETS: "1"
+
+    steps:
+      - name: Check out repository source
+        uses: actions/checkout@v4
+
+      - name: Set up Python runtime
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install minimal runtime dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "cryptography>=42" "z3-solver>=4.12"
+
+      - name: Run bounded kernel cycle with strict caps
+        run: |
+          CYCLES="${{ inputs.max_cycles || '1' }}"
+          if [ "$CYCLES" -gt 10 ] 2>/dev/null; then CYCLES=10; fi
+          WINDOW="${{ inputs.window_minutes || '15' }}"
+          python core.py --cycles "$CYCLES" --window-minutes "$WINDOW" --export-state execution_state.json
+
+      - name: Archive redacted cycle artifacts
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bounded-cycle-telemetry
+          path: |
+            execution_state.json
+            cycle_telemetry.jsonl
+          if-no-files-found: ignore

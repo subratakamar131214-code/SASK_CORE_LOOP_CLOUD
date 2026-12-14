@@ -179,3 +179,179 @@ def verify_all(
         else True
     ) and bool(result.get("state_machine", {}).get("ok", True))
     return result
+
+
+# ---------------------------------------------------------------------------
+# Stepping-Stone Lemma Chaining & Controlled Axiom Extension (Gödel Push)
+# ---------------------------------------------------------------------------
+
+
+def prove_with_stepping_stones(
+    lemmas: Sequence[Mapping[str, Any]],
+    *,
+    goal_name: str = "target_invariant",
+    timeout_ms: int = 1000,
+) -> Dict[str, Any]:
+    """Decompose a hard goal into ordered stepping-stone lemmas and chain them.
+
+    Each lemma mapping accepts:
+      - ``name`` (str): identifier for the intermediate lemma
+      - ``check`` (callable, optional): deterministic Python predicate ``(proven_set) -> bool``
+      - ``z3_expr_fn`` (callable, optional): ``(z3_mod) -> z3 BoolRef`` to prove unsat of negation
+    """
+    z3 = _load_z3()
+    proven: List[str] = []
+    failed: List[Dict[str, Any]] = []
+    lemma_results: List[Dict[str, Any]] = []
+
+    for idx, lemma in enumerate(lemmas):
+        name = str(lemma.get("name") or f"lemma_{idx}")
+        check_fn = lemma.get("check")
+        z3_fn = lemma.get("z3_expr_fn")
+        deps = [str(d) for d in (lemma.get("depends_on") or [])]
+
+        missing_deps = [d for d in deps if d not in proven]
+        if missing_deps:
+            rec = {"name": name, "ok": False, "reason": f"missing_deps:{missing_deps}"}
+            failed.append(rec)
+            lemma_results.append(rec)
+            continue
+
+        ok = False
+        engine = "predicate"
+        reason = "no_verifier_supplied"
+        if z3 is not None and callable(z3_fn):
+            engine = "z3"
+            try:
+                solver = z3.Solver()
+                solver.set("timeout", max(50, int(timeout_ms)))
+                prop = z3_fn(z3)
+                solver.add(z3.Not(prop))
+                verdict = solver.check()
+                ok = verdict == z3.unsat
+                reason = str(verdict)
+            except Exception as exc:
+                ok = False
+                reason = f"z3_error:{type(exc).__name__}"
+        elif callable(check_fn):
+            try:
+                ok = bool(check_fn(frozenset(proven)))
+                reason = "verified" if ok else "predicate_false"
+            except Exception as exc:
+                ok = False
+                reason = f"predicate_error:{type(exc).__name__}"
+
+        rec = {"name": name, "ok": ok, "engine": engine, "reason": reason}
+        lemma_results.append(rec)
+        if ok:
+            proven.append(name)
+        else:
+            failed.append(rec)
+
+    all_ok = len(failed) == 0 and len(proven) == len(lemmas)
+    coverage = (
+        "exact_verified"
+        if all_ok
+        else ("bounded" if proven else "heuristic_sampled")
+    )
+    return {
+        "goal": goal_name,
+        "ok": all_ok,
+        "coverage": coverage,
+        "proven_count": len(proven),
+        "total_lemmas": len(lemmas),
+        "proven": proven,
+        "failed": failed,
+        "lemmas": lemma_results,
+    }
+
+
+def tighten_bounds_z3(
+    lower: float,
+    upper: float,
+    feasible_fn: Any,
+    *,
+    steps: int = 16,
+) -> Dict[str, Any]:
+    """Tighten continuous/integer bounds via deterministic bisection."""
+    lo = float(lower)
+    hi = float(upper)
+    if lo > hi:
+        lo, hi = hi, lo
+    best_feasible: Optional[float] = hi if feasible_fn(hi) else None
+    for _ in range(max(1, int(steps))):
+        mid = 0.5 * (lo + hi)
+        if feasible_fn(mid):
+            best_feasible = mid
+            hi = mid
+        else:
+            lo = mid
+    gap = max(0.0, round(hi - lo, 9))
+    return {
+        "lower_bound": round(lo, 9),
+        "upper_bound": round(hi, 9),
+        "optimality_gap": gap,
+        "best_feasible": best_feasible,
+        "coverage": "exact_verified" if gap <= 1e-6 else "bounded",
+    }
+
+
+class ControlledAxiomRegistry:
+    """Consistency-gated registry for controlled axiom and rule extensions."""
+
+    _FORBIDDEN_TOKENS = ("eval(", "exec(", "__import__", "os.system", "subprocess")
+
+    def __init__(self) -> None:
+        self._axioms: Dict[str, Dict[str, Any]] = {}
+        self.rejected: List[Dict[str, Any]] = []
+
+    def register(
+        self,
+        name: str,
+        statement: str,
+        *,
+        consistency_check: Optional[Any] = None,
+        safety_tags: Sequence[str] = (),
+    ) -> Dict[str, Any]:
+        clean_name = str(name).strip()
+        clean_stmt = str(statement).strip()
+        if not clean_name or not clean_stmt:
+            rec = {"accepted": False, "name": clean_name, "reason": "empty_axiom"}
+            self.rejected.append(rec)
+            return rec
+
+        lowered = clean_stmt.lower()
+        if any(tok in lowered for tok in self._FORBIDDEN_TOKENS):
+            rec = {"accepted": False, "name": clean_name, "reason": "unsafe_token"}
+            self.rejected.append(rec)
+            return rec
+
+        if "weaken_immutability" in safety_tags or "bypass_guard" in safety_tags:
+            rec = {"accepted": False, "name": clean_name, "reason": "safety_tag_forbidden"}
+            self.rejected.append(rec)
+            return rec
+
+        if callable(consistency_check):
+            try:
+                if not bool(consistency_check(self._axioms)):
+                    rec = {"accepted": False, "name": clean_name, "reason": "consistency_failed"}
+                    self.rejected.append(rec)
+                    return rec
+            except Exception as exc:
+                rec = {
+                    "accepted": False,
+                    "name": clean_name,
+                    "reason": f"consistency_error:{type(exc).__name__}",
+                }
+                self.rejected.append(rec)
+                return rec
+
+        self._axioms[clean_name] = {
+            "name": clean_name,
+            "statement": clean_stmt,
+            "safety_tags": list(safety_tags),
+        }
+        return {"accepted": True, "name": clean_name, "total_axioms": len(self._axioms)}
+
+    def list_axioms(self) -> List[Dict[str, Any]]:
+        return list(self._axioms.values())

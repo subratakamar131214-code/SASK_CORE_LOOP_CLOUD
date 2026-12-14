@@ -1004,3 +1004,32 @@ def compact_ledger() -> int:
         except OSError:
             return 0
         return max(0, len(lines) - len(keep))
+
+
+def record_precision_telemetry(
+    *,
+    cycle: int,
+    tier_used: str,
+    coverage: str,
+    bounds: Optional[Dict[str, Any]] = None,
+    observation_gaps: Optional[List[Dict[str, Any]]] = None,
+    ood_flags: Optional[Dict[str, Any]] = None,
+    ledger_path: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """Append a structured precision/bounds/gap telemetry record to cycle_telemetry.jsonl."""
+    entry: Dict[str, Any] = {
+        "record_type": "precision_telemetry",
+        "timestamp": _utc_now(),
+        "cycle": int(cycle),
+        "tier_used": str(tier_used),
+        "coverage": str(coverage),
+        "bounds": dict(bounds or {}),
+        "observation_gaps": list(observation_gaps or []),
+        "ood_flags": dict(ood_flags or {}),
+    }
+    target = Path(ledger_path) if ledger_path is not None else LEDGER_PATH
+    with _LEDGER_LOCK:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(entry, sort_keys=True, default=str) + "\n")
+    return entry

@@ -739,6 +739,39 @@ def deterministic_probe(
     }
 
 
+def fuse_world_observations(
+    observations: Sequence[Mapping[str, Any]],
+    *,
+    now_epoch: Optional[float] = None,
+    default_ttl_seconds: float = 300.0,
+) -> Dict[str, Any]:
+    """Reconcile multi-source simulated observations with staleness and causal checks."""
+    from sask_v2.precision import StateFusionEngine  # type: ignore[import-not-found]
+
+    engine = StateFusionEngine(default_ttl_seconds=default_ttl_seconds)
+    keys: List[str] = []
+    for obs in observations:
+        key = str(obs.get("key", "state"))
+        if key not in keys:
+            keys.append(key)
+        engine.ingest(
+            key,
+            obs.get("value"),
+            source=str(obs.get("source", "sim_world")),
+            observed_at_epoch=obs.get("observed_at_epoch"),
+            ttl_seconds=obs.get("ttl_seconds"),
+            confidence=float(obs.get("confidence", 1.0)),
+            causal_seq=obs.get("causal_seq"),
+        )
+    fused = {key: engine.resolve(key, now_epoch=now_epoch) for key in keys}
+    return {
+        "provenance": SIM_RULE,
+        "fused": fused,
+        "gaps": list(engine.gaps),
+        "all_known": all(item.get("known", False) for item in fused.values()),
+    }
+
+
 __all__ = [
     "FORMAL_MATH",
     "PROVENANCE_LABELS",
@@ -753,4 +786,5 @@ __all__ = [
     "SimWorld",
     "VALID_KINDS",
     "deterministic_probe",
+    "fuse_world_observations",
 ]

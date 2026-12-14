@@ -1819,3 +1819,56 @@ class ScaleOrchestrator:
             "events": list(self._events[-12:]),
             "stats": dict(self.stats),
         }
+
+
+def orchestrate_with_guardrails(
+    runners: Mapping[str, Callable[[], Any]],
+    *,
+    validator: Optional[Callable[[Any], bool]] = None,
+    budget_seconds: float = 10.0,
+    ood_baseline: Optional[Sequence[float]] = None,
+    scalar_signal: Optional[float] = None,
+    heuristic_scores: Sequence[float] = (),
+) -> Dict[str, Any]:
+    """Run a tiered task portfolio with OOD/disagreement detection and degradation."""
+    from sask_v2.precision import (  # type: ignore[import-not-found]
+        OODDetector,
+        PrecisionTier,
+        run_with_degradation,
+    )
+
+    detector = OODDetector()
+    if ood_baseline:
+        detector.observe_baseline(ood_baseline)
+    ood_report = (
+        detector.check_scalar(scalar_signal)
+        if scalar_signal is not None
+        else {"ood": False, "reason": "no_signal", "z_score": 0.0}
+    )
+    disagreement_report = detector.check_heuristic_disagreement(heuristic_scores)
+    escalate = bool(ood_report.get("ood") or disagreement_report.get("disagreement"))
+
+    tier_map: Dict[PrecisionTier, Callable[[], Any]] = {}
+    for tier in PrecisionTier:
+        if tier.value in runners:
+            tier_map[tier] = runners[tier.value]
+
+    start_tier = PrecisionTier.ABSOLUTE_PEAK if escalate or PrecisionTier.ABSOLUTE_PEAK in tier_map else PrecisionTier.SWEET_SPOT
+    res = run_with_degradation(
+        tier_map,
+        validator=validator,
+        budget_seconds=budget_seconds,
+        start_tier=start_tier,
+    )
+    return {
+        "ok": res.ok,
+        "tier_used": res.tier_used.value,
+        "coverage": res.coverage.value,
+        "degraded": res.degraded,
+        "value": res.value,
+        "escalated_for_ood_or_disagreement": escalate,
+        "ood": ood_report,
+        "disagreement": disagreement_report,
+        "attempts": res.attempts,
+        "error": res.error,
+    }

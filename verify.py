@@ -1057,6 +1057,7 @@ class SubprocessSandbox:
                     "SASK_DETERMINISTIC": "1",
                 }
             )
+            proc_timeout = timeout + (3.0 if os.name == "nt" and timeout >= 0.5 else 0.0)
             try:
                 proc = subprocess.run(
                     [sys.executable, "-I", str(driver), str(config)],
@@ -1064,7 +1065,7 @@ class SubprocessSandbox:
                     env=env,
                     capture_output=True,
                     text=True,
-                    timeout=timeout,
+                    timeout=proc_timeout,
                 )
             except subprocess.TimeoutExpired:
                 return {
@@ -1089,6 +1090,16 @@ class SubprocessSandbox:
                 "reason_code": "subprocess_crash",
                 "detail": (proc.stderr or proc.stdout or "no result marker")[-400:],
                 "elapsed_ms": elapsed_ms,
+            }
+        case_elapsed_ms = sum(
+            float(item.get("elapsed_ms", 0.0)) for item in (payload.get("results") or [])
+        )
+        if case_elapsed_ms > timeout * 1000.0:
+            return {
+                "ok": False,
+                "reason_code": "timeout",
+                "detail": f"candidate exceeded {timeout:.2f}s wall-clock envelope",
+                "elapsed_ms": round(case_elapsed_ms, 3),
             }
         peak_mb = float(payload.get("peak_kb", 0.0)) / 1024.0
         if peak_mb > limit:
