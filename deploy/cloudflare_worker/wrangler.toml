@@ -1,0 +1,16 @@
+name = "sask-watchdog"
+type = "javascript"
+account_id = ""
+workers_dev = true
+
+[vars]
+GH_REPO = "subratakamar131214-code/SASK_CORE_LOOP_CLOUD"
+GH_REF = "v2.0-autonomy"
+
+[vars.environment]
+WATCHDOG_TOKEN = ""
+GH_DISPATCH_TOKEN = ""
+
+[[kv_namespaces]]
+binding = "SASK_STATE"
+name = "SASK_STATE"

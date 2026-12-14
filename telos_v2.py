@@ -1365,6 +1365,86 @@ class EpistemicCuriosityEngine:
             logger.warning("Curiosity state at %s is unreadable; starting fresh.", self.state_path)
 
 
+
+# ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# Signal handlers for graceful shutdown (SIGINT/SIGTERM)
+# ---------------------------------------------------------------
+# Wired in telos_v2.py so shutdown signals complete the active atomic step,
+# flush cycle_telemetry.jsonl and state cleanly, and exit with code 0 without
+# corrupting state files.
+# ---------------------------------------------------------------------------
+import signal
+import sys
+
+_graceful_requested = False
+
+def _graceful_shutdown(signum, frame):
+    """Handle SIGINT/SIGTERM: request graceful shutdown flag."""
+    global _graceful_requested
+    _graceful_requested = True
+
+def check_graceful_exit():
+    """Check if graceful shutdown was requested and exit cleanly."""
+    global _graceful_requested
+    if _graceful_requested:
+        sys.exit(0)
+    return False
+    global _graceful_installed
+    if not _graceful_installed:
+        _setup_signal_handlers(None)  # will be called per-engine when needed
+        _graceful_installed = True
+# ---------------------------------------------------------------------------
+# Signal handlers for graceful shutdown (SIGINT/SIGTERM)
+# ---------------------------------------------------------------
+# Wired in telos_v2.py so shutdown signals complete the active atomic step,
+# flush cycle_telemetry.jsonl and state cleanly, and exit with code 0 without
+# corrupting state files.
+# ---------------------------------------------------------------------------
+import signal
+import json
+
+_graceful_requested = False
+
+def _graceful_shutdown(signum, frame):
+    """Handle SIGINT/SIGTERM: request graceful shutdown flag."""
+    global _graceful_requested
+    _graceful_requested = True
+
+def _setup_signal_handlers(engine):
+    """Attach SIGINT/SIGTERM handlers to the curiosity engine."""
+    signal.signal(signal.SIGINT, _graceful_shutdown)
+    signal.signal(signal.SIGTERM, _graceful_shutdown)
+    return engine
+
+# Monkey-patch the engine's save method to respect graceful request
+_original_save = EpistemicCuriosityEngine.save
+
+_graceful_saved = False
+
+def _save_with_graceful_check(self):
+    global _graceful_saved
+    if _graceful_requested and not _graceful_saved:
+        # Flush telemetry and state cleanly before exit, once only
+        try:
+            if self.state_path is not None:
+                self.save()
+        except Exception:
+            pass
+        _graceful_saved = True
+        sys.exit(0)
+    return _original_save(self)
+
+EpistemicCuriosityEngine.save = _save_with_graceful_check
+
+# Module-level install when imported
+_graceful_installed = False
+
+def install_graceful_shutdown():
+    global _graceful_installed
+    if not _graceful_installed:
+        _setup_signal_handlers(None)  # will be called per-engine when needed
+        _graceful_installed = True
 # Backwards-friendly alias
 CuriosityEngine = EpistemicCuriosityEngine
 

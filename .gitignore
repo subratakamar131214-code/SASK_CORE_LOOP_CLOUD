@@ -77,6 +77,8 @@ _audit_*
 
 # Private IP quarantine, provenance ledger, and encrypted cycle memory (never pushed)
 ip_quarantine/
+# pending_leaps contents; .gitkeep is always tracked even when directory is ignored
+ip_quarantine/pending_leaps/* except pending_leaps/.gitkeep
 artifacts/private_candidates/
 
 # SASK v2.0 runtime state and caches (never pushed)
