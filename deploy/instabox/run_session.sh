@@ -24,9 +24,10 @@ if [ -f "$ENVE" ]; then
   # Export only whitelisted non-sensitive vars; dotenv style but safe
   while IFS= read -r line || [ -n "$line" ]; do
     # Skip comments and blank lines
-    case "$line" in \#*|^$) continue ;;
+    case "$line" in #*|^$) continue ;;
     # Only export variables that are safe (no tokens, keys, paths)
     # We allow simple KEY=VALUE where value does not contain '/' or special chars
+    esac
     if echo "$line" | grep -qE '^[A-Za-z_][A-Za-z0-9_]*='; then
       key=$(echo "$line" | cut -d= -f1)
       val=$(echo "$line" | cut -d= -f2-)
