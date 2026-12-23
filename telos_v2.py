@@ -1586,3 +1586,85 @@ def deliberate_and_rank(
         "degraded": res.degraded,
         **payload,
     }
+
+
+def export_objectives(
+    *,
+    repo_root: Optional[Path | str] = None,
+    limit: int = 3,
+    seed: int = 17,
+) -> List[Dict[str, Any]]:
+    """Export normalized objectives/invariants for engineer.py ingestion.
+
+    Combines system invariants, live curiosity hypotheses, and manifest goals.
+    Deterministic and side-effect free (no state file writes).
+    """
+    items: List[Dict[str, Any]] = []
+    invariants = (
+        "Keep main branch frozen and verify.py integrity intact",
+        "Respect constitutional compute, memory, shard, and tier limits",
+    )
+    for idx, statement in enumerate(invariants):
+        items.append(
+            {
+                "id": f"telos_invariant_{idx}",
+                "source": "telos",
+                "kind": "invariant",
+                "prompt": statement,
+                "spectrum": "probable",
+                "metadata": {"telos_kind": "invariant"},
+            }
+        )
+    try:
+        engine = EpistemicCuriosityEngine(seed=int(seed))
+        for idx, hypothesis in enumerate(engine.generate_hypotheses(count=max(1, min(2, int(limit))))):
+            data = hypothesis.to_dict() if hasattr(hypothesis, "to_dict") else dict(hypothesis)
+            items.append(
+                {
+                    "id": f"telos_hyp_{idx}",
+                    "source": "telos",
+                    "kind": "objective",
+                    "prompt": str(data.get("statement") or "Explore uncertainty"),
+                    "spectrum": "boundary-probing",
+                    "metadata": {
+                        "telos_kind": "hypothesis",
+                        "domain": data.get("domain"),
+                        "score": data.get("score"),
+                    },
+                }
+            )
+    except Exception:
+        pass
+    root = Path(repo_root) if repo_root is not None else Path(".")
+    manifest = root / "goals_manifest.json"
+    if manifest.is_file():
+        try:
+            goals = json.loads(manifest.read_text(encoding="utf-8"))
+            if isinstance(goals, list):
+                seen = set()
+                for goal in goals:
+                    if not isinstance(goal, dict):
+                        continue
+                    title = str(goal.get("title") or "").strip()
+                    if not title or title in seen:
+                        continue
+                    seen.add(title)
+                    items.append(
+                        {
+                            "id": "telos_goal_" + str(goal.get("id") or len(items)),
+                            "source": "telos",
+                            "kind": "objective",
+                            "prompt": title,
+                            "spectrum": "probable",
+                            "metadata": {
+                                "telos_kind": "manifest_goal",
+                                "vector": goal.get("vector"),
+                                "status": goal.get("status"),
+                            },
+                        }
+                    )
+                    if len(seen) >= max(1, int(limit)):
+                        break
+        except (OSError, ValueError):
+            pass
+    return items

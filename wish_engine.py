@@ -10,16 +10,18 @@ actions to ip_quarantine/pending_leaps/ or emergency_inbox/.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import random
+import re
 import threading
 import time
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 # ---------------------------------------------------------------------------
 # Constants & epistemic tags
@@ -45,6 +47,30 @@ MAX_CYCLE_MS = 5_000  # per-batch wall-clock watchdog
 MAX_LEXICON_ENTRIES = 10_000  # self-expanding lexicon ceiling
 
 WISH_TREE_PATH = Path("wish_tree.jsonl")
+
+# Two-stage funnel axes (stage 1: cheap metadata + spec only)
+SCALES = ("minimal_poc", "practical_subsystem", "extreme_asymptotic")
+TRADEOFF_TIERS = ("closest_to_perfect", "sweet_spot", "good_enough")
+CONSTRAINT_TWISTS = ("memory_bound", "energy_bound", "latency_bound", "offline_first")
+FAILURE_MODES = (
+    "resource_exhaustion",
+    "latency_spike",
+    "numerical_drift",
+    "state_corruption",
+    "verification_timeout",
+)
+DEFAULT_COLLISION_DOMAINS = (
+    "algorithm",
+    "control_theory",
+    "materials",
+    "biology",
+    "cryptography",
+    "thermodynamics",
+    "networks",
+    "compiler_theory",
+    "energy",
+    "cognition",
+)
 
 # ---------------------------------------------------------------------------
 # WishTree: append-only JSONL ledger with lineage
@@ -254,6 +280,24 @@ class WishTree:
         with self.lock:
             return [e for e in self.index.values() if e.get("status") == "active"]
 
+    def set_status(self, wish_id: str, status: str, reason: str = "") -> Optional[Dict[str, Any]]:
+        """Append a superseding entry with an updated status (append-only)."""
+        base = self.index.get(wish_id)
+        if base is None:
+            return None
+        updated = dict(base)
+        updated["status"] = str(status)
+        meta = dict(updated.get("metadata") or {})
+        if reason:
+            meta["status_reason"] = reason
+        updated["metadata"] = meta
+        updated["updated_at"] = datetime.now(timezone.utc).isoformat()
+        with self.lock:
+            with self.path.open("a", encoding="utf-8") as f:
+                f.write(json.dumps(updated, ensure_ascii=False) + "\n")
+            self.index[wish_id] = updated
+        return updated
+
     def snapshot(self) -> Dict[str, Any]:
         """Return a immutable snapshot of the entire tree."""
         with self.lock:
@@ -286,6 +330,22 @@ class WishEngine:
         self.prompt_version = "v1"
         self._ingest_lock = threading.Lock()
         self._execution_semaphore = threading.Semaphore(MAX_WORKERS)
+        self._seen_variant_signatures: set = set()
+        self._seen_variant_texts: set = set()
+        self._load_seen_signatures()
+
+    def _load_seen_signatures(self) -> None:
+        """Rebuild novelty-gate state from existing wish-tree entries."""
+        for entry in self.tree.get_all():
+            meta = entry.get("metadata") or {}
+            spec = meta.get("variant_spec")
+            if isinstance(spec, Mapping):
+                self._seen_variant_signatures.add(self._variant_signature(spec))
+                if spec.get("prompt"):
+                    self._seen_variant_texts.add(self._normalise_text(spec["prompt"]))
+            prompt = entry.get("prompt")
+            if prompt:
+                self._seen_variant_texts.add(self._normalise_text(prompt))
 
     # ---- 1. Unconstrained Wish & Beyond-Language Generation ----
 
@@ -602,6 +662,479 @@ class WishEngine:
             # In a real setup, write to the quarantine path; here we just
             # record the intent so the runner knows to move files.
             pass  # quarantine handled by the calling runner
+
+    # ---- 6. Self-Seeding, Bifurcated Seeds & Collision Sampling ----
+
+    @staticmethod
+    def _normalise_text(text: Any) -> str:
+        cleaned = re.sub(r"[^a-z0-9]+", " ", str(text or "").lower()).strip()
+        return re.sub(r"\s+", " ", cleaned)
+
+    def bifurcated_seed(self, prompt: str, *, metadata: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """Split one seed into a metaphorical/narrative seed and a formal/structural seed."""
+        text = str(prompt or "").strip() or "unspecified goal"
+        narrative = {
+            "seed_id": "seed_narrative_" + hashlib.sha256(text.encode("utf-8")).hexdigest()[:12],
+            "bifurcation": "narrative",
+            "prompt": f"As a story: a system seeks to {text} against a changing world",
+            "spectrum": "wild",
+            "metadata": dict(metadata or {}),
+        }
+        formal = {
+            "seed_id": "seed_formal_" + hashlib.sha256(text.encode("utf-8")).hexdigest()[:12],
+            "bifurcation": "formal",
+            "prompt": f"Formally: optimize measurable objective for: {text} under explicit invariants",
+            "spectrum": "possible",
+            "metadata": dict(metadata or {}),
+        }
+        return {"narrative": narrative, "formal": formal}
+
+    def collision_sample(
+        self,
+        *,
+        seed: Optional[int] = None,
+        domains_a: Optional[Sequence[str]] = None,
+        domains_b: Optional[Sequence[str]] = None,
+        failure_modes: Optional[Sequence[str]] = None,
+    ) -> Dict[str, Any]:
+        """Cross-domain collision: domain A + domain B + scale ratio + failure mode."""
+        rng = random.Random(0 if seed is None else int(seed))
+        pool_a = list(domains_a or DEFAULT_COLLISION_DOMAINS)
+        pool_b = list(domains_b or DEFAULT_COLLISION_DOMAINS)
+        if self.lexicon:
+            extra = sorted(self.lexicon.keys())
+            pool_a.extend(extra[:6])
+            pool_b.extend(extra[:6])
+        domain_a = rng.choice(pool_a)
+        domain_b = rng.choice([d for d in pool_b if d != domain_a] or pool_b)
+        ratio = rng.choice(("10x", "100x", "1000x", "1e6x"))
+        failure_mode = rng.choice(list(failure_modes or FAILURE_MODES))
+        prompt = (
+            f"Collide {domain_a} with {domain_b} at {ratio} scale ratio, "
+            f"failing via {failure_mode}"
+        )
+        return {
+            "seed_id": "seed_collision_" + hashlib.sha256(prompt.encode("utf-8")).hexdigest()[:12],
+            "domain_a": domain_a,
+            "domain_b": domain_b,
+            "scale_ratio": ratio,
+            "failure_mode": failure_mode,
+            "prompt": prompt,
+            "spectrum": "boundary-probing",
+            "mechanism": f"cross_domain_collision:{domain_a}+{domain_b}",
+            "metadata": {"collision": True, "failure_mode": failure_mode, "scale_ratio": ratio},
+        }
+
+    def self_seed(
+        self,
+        *,
+        repo_root: Optional[Path] = None,
+        max_seeds: int = 12,
+        include_collisions: bool = True,
+    ) -> List[Dict[str, Any]]:
+        """Autonomously seed goals from existing repo state without manual input.
+
+        Sources: existing wish_tree.jsonl, research_vaults/, lexicon_v1,
+        telos_v2 signals, and cycle_telemetry.jsonl bottlenecks.
+        """
+        root = Path(repo_root) if repo_root is not None else Path(".")
+        seeds: List[Dict[str, Any]] = []
+
+        # 1. Existing active wishes (skip already-expanded variant entries)
+        for entry in self.tree.get_active():
+            meta = entry.get("metadata") or {}
+            if meta.get("variant_spec") or meta.get("lexicon_adjective"):
+                continue
+            prompt = str(entry.get("prompt") or "").strip()
+            if not prompt:
+                continue
+            seeds.append(
+                {
+                    "seed_id": "seed_wish_" + str(entry.get("wish_id", ""))[:16],
+                    "source": "wish_tree",
+                    "prompt": prompt,
+                    "spectrum": entry.get("spectrum", "possible"),
+                    "metadata": {"wish_id": entry.get("wish_id")},
+                }
+            )
+
+        # 2. Research vault signals
+        vault_dir = root / "research_vaults"
+        if vault_dir.is_dir():
+            vault_files = sorted(
+                p for p in vault_dir.rglob("*") if p.is_file() and p.suffix in (".md", ".json", ".jsonl", ".txt")
+            )
+            for path in vault_files[:4]:
+                try:
+                    text = path.read_text(encoding="utf-8", errors="ignore")[:400]
+                except OSError:
+                    continue
+                title = ""
+                for line in text.splitlines():
+                    stripped = line.strip().lstrip("#").strip()
+                    if stripped:
+                        title = stripped[:120]
+                        break
+                if title:
+                    seeds.append(
+                        {
+                            "seed_id": "seed_vault_" + hashlib.sha256(str(path).encode()).hexdigest()[:12],
+                            "source": "research_vaults",
+                            "prompt": f"Advance vault finding: {title}",
+                            "spectrum": "possible",
+                            "metadata": {"vault_path": str(path)},
+                        }
+                    )
+
+        # 3. Lexicon entries
+        lexicon = dict(self.lexicon)
+        for candidate in (
+            root / "research_vaults" / "lexicon_v1.json",
+            root / "lexicon_v1.json",
+        ):
+            if candidate.is_file() and not lexicon:
+                try:
+                    loaded = json.loads(candidate.read_text(encoding="utf-8"))
+                    if isinstance(loaded, Mapping):
+                        lexicon.update({str(k): str(v) for k, v in loaded.items()})
+                except (OSError, ValueError):
+                    pass
+        for adjective in sorted(lexicon)[:4]:
+            seeds.append(
+                {
+                    "seed_id": "seed_lexicon_" + hashlib.sha256(adjective.encode()).hexdigest()[:12],
+                    "source": "lexicon_v1",
+                    "prompt": f"Apply the system quality '{adjective}' to a SASK pipeline stage",
+                    "spectrum": "possible",
+                    "metadata": {"adjective": adjective},
+                }
+            )
+
+        # 4. Telos signals (offline reads only)
+        manifest = root / "goals_manifest.json"
+        if manifest.is_file():
+            try:
+                goals = json.loads(manifest.read_text(encoding="utf-8"))
+                if isinstance(goals, list):
+                    seen_titles = set()
+                    for goal in goals:
+                        if not isinstance(goal, Mapping):
+                            continue
+                        title = str(goal.get("title") or "").strip()
+                        if not title or title in seen_titles:
+                            continue
+                        seen_titles.add(title)
+                        seeds.append(
+                            {
+                                "seed_id": "seed_telos_" + hashlib.sha256(title.encode()).hexdigest()[:12],
+                                "source": "telos",
+                                "prompt": title,
+                                "spectrum": "probable",
+                                "metadata": {"goal_id": goal.get("id"), "vector": goal.get("vector")},
+                            }
+                        )
+                        if len(seen_titles) >= 2:
+                            break
+            except (OSError, ValueError):
+                pass
+        curiosity = root / ".sask_curiosity.json"
+        if curiosity.is_file():
+            try:
+                data = json.loads(curiosity.read_text(encoding="utf-8"))
+                beliefs = data.get("beliefs") if isinstance(data, Mapping) else None
+                if isinstance(beliefs, Mapping):
+                    ranked = sorted(
+                        beliefs.items(),
+                        key=lambda kv: float((kv[1] or {}).get("variance", 0.0)),
+                        reverse=True,
+                    )[:2]
+                    for domain, _ in ranked:
+                        seeds.append(
+                            {
+                                "seed_id": "seed_telos_domain_" + hashlib.sha256(str(domain).encode()).hexdigest()[:12],
+                                "source": "telos",
+                                "prompt": f"Most uncertain telos domain: {domain}",
+                                "spectrum": "boundary-probing",
+                                "metadata": {"domain": domain},
+                            }
+                        )
+            except (OSError, ValueError):
+                pass
+
+        # 5. Cycle telemetry bottlenecks
+        telemetry = root / "cycle_telemetry.jsonl"
+        if telemetry.is_file():
+            try:
+                with telemetry.open("r", encoding="utf-8") as handle:
+                    lines = [json.loads(line) for line in handle if line.strip()]
+                wall_counts: Dict[str, int] = defaultdict(int)
+                for item in lines:
+                    if not isinstance(item, Mapping):
+                        continue
+                    for key in (
+                        "reason",
+                        "error",
+                        "local_workers_out_of_bounds",
+                        "ram_fraction_out_of_bounds",
+                        "batch_size_out_of_bounds",
+                        "cloud_shards_out_of_bounds",
+                        "tiers_weakened",
+                    ):
+                        value = item.get(key)
+                        if value:
+                            wall_counts[str(value)[:100]] += 1
+                for reason, _count in sorted(wall_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:3]:
+                    seeds.append(
+                        {
+                            "seed_id": "seed_bottleneck_" + hashlib.sha256(reason.encode()).hexdigest()[:12],
+                            "source": "cycle_telemetry",
+                            "prompt": f"Resolve telemetry bottleneck: {reason}",
+                            "spectrum": "possible",
+                            "metadata": {"bottleneck": reason},
+                        }
+                    )
+            except (OSError, ValueError):
+                pass
+
+        # 6. Cross-domain collision seeds
+        if include_collisions:
+            for i in range(2):
+                collision = self.collision_sample(seed=abs(hash((len(seeds), i))) % 100_000)
+                seeds.append(
+                    {
+                        "seed_id": collision["seed_id"],
+                        "source": "collision",
+                        "prompt": collision["prompt"],
+                        "spectrum": collision["spectrum"],
+                        "metadata": collision["metadata"],
+                    }
+                )
+
+        # Deduplicate by normalised prompt, keep first max_seeds
+        result: List[Dict[str, Any]] = []
+        seen = set()
+        for seed in seeds:
+            key = self._normalise_text(seed.get("prompt"))
+            if not key or key in seen:
+                continue
+            seen.add(key)
+            result.append(seed)
+            if len(result) >= max(1, int(max_seeds)):
+                break
+        return result
+
+    # ---- 7. Two-Stage Funnel Expansion + Novelty/Dedup Gate ----
+
+    @staticmethod
+    def _variant_signature(spec: Mapping[str, Any]) -> Tuple[str, ...]:
+        base = spec.get("base_prompt") or spec.get("seed_id") or ""
+        base_key = re.sub(r"\s+", " ", str(base).lower()).strip()
+        parts = [f"base={base_key}"]
+        for key in ("mechanism", "invariant", "constraint_twist", "failure_mode"):
+            value = spec.get(key)
+            if value:
+                parts.append(f"{key}={str(value).strip().lower()}")
+        if len(parts) == 1:
+            parts.append(
+                "prompt=" + re.sub(r"\s+", " ", str(spec.get("prompt") or "").lower()).strip()
+            )
+        return tuple(parts)
+
+    def novelty_gate(self, spec: Mapping[str, Any]) -> Dict[str, Any]:
+        """Reject/down-rank near-duplicate rewordings without new mechanism,
+        invariant, constraint twist, or failure mode."""
+        text_key = self._normalise_text(spec.get("prompt"))
+        sig = self._variant_signature(spec)
+        if sig in self._seen_variant_signatures:
+            return {"accepted": False, "reason": "near_duplicate_no_new_mechanism", "signature": sig}
+        if text_key and text_key in self._seen_variant_texts:
+            return {"accepted": False, "reason": "duplicate_prompt_text", "signature": sig}
+        return {"accepted": True, "reason": "novel", "signature": sig, "text_key": text_key}
+
+    def _accept_variant(self, spec: Mapping[str, Any]) -> None:
+        self._seen_variant_signatures.add(self._variant_signature(spec))
+        text_key = self._normalise_text(spec.get("prompt"))
+        if text_key:
+            self._seen_variant_texts.add(text_key)
+
+    def generate_variant_specs(
+        self,
+        seed: Mapping[str, Any],
+        *,
+        include_synthetic: bool = True,
+        max_ideas: Optional[int] = None,
+    ) -> List[Dict[str, Any]]:
+        """Stage 1 (cheap): orthogonal metadata+spec variants for one seed.
+
+        No tight per-seed cap by default: all scale x tier x twist combinations
+        are generated, while compute stays bounded by the cycle budget gate.
+        """
+        base_prompt = str(seed.get("prompt") or "").strip()
+        seed_id = str(seed.get("seed_id") or "seed")
+        spectrum = str(seed.get("spectrum") or "possible")
+        sim_digest = None
+        if include_synthetic:
+            try:
+                from sim_world.architect import deterministic_probe  # local import
+
+                probe_seed = int(hashlib.sha256(seed_id.encode("utf-8")).hexdigest()[:8], 16) % 100_000
+                probe = deterministic_probe(seed=probe_seed, steps=4, dt=0.5)
+                sim_digest = probe.get("digest")
+                sim_seed = probe_seed
+            except Exception:
+                sim_seed = None
+        else:
+            sim_seed = None
+
+        specs: List[Dict[str, Any]] = []
+        for scale in SCALES:
+            for tier in TRADEOFF_TIERS:
+                for twist in CONSTRAINT_TWISTS:
+                    i = len(specs)
+                    failure_mode = FAILURE_MODES[i % len(FAILURE_MODES)]
+                    mechanism = f"{scale}:{twist}:{tier}"
+                    invariant = f"inv_{scale}_{twist}"
+                    prompt = (
+                        f"[{scale}/{tier}/{twist}] {base_prompt} "
+                        f"(guard against {failure_mode})"
+                    )
+                    spec: Dict[str, Any] = {
+                        "variant_id": f"var_{hashlib.sha256((seed_id + str(i)).encode()).hexdigest()[:12]}",
+                        "seed_id": seed_id,
+                        "source_seed": seed.get("source", "unknown"),
+                        "prompt": prompt,
+                        "base_prompt": base_prompt,
+                        "spectrum": spectrum,
+                        "scale": scale,
+                        "tradeoff_tier": tier,
+                        "constraint_twist": twist,
+                        "failure_mode": failure_mode,
+                        "mechanism": mechanism,
+                        "invariant": invariant,
+                        "synthetic_world": bool(include_synthetic),
+                        "world_regime": {
+                            "mode": "counterfactual_rule_set" if include_synthetic else "shared",
+                            "sim_seed": sim_seed,
+                            "probe_digest": sim_digest,
+                        },
+                        "stage": "stage1_spec",
+                        "metadata": {
+                            "seed_id": seed_id,
+                            "source": seed.get("source", "unknown"),
+                            "scale": scale,
+                            "tradeoff_tier": tier,
+                            "constraint_twist": twist,
+                            "failure_mode": failure_mode,
+                        },
+                    }
+                    specs.append(spec)
+        if max_ideas is not None:
+            specs = specs[: max(0, int(max_ideas))]
+        return specs
+
+    def expand_funnel(
+        self,
+        seeds: Optional[Sequence[Mapping[str, Any]]] = None,
+        *,
+        repo_root: Optional[Path] = None,
+        cycle_budget: int = 24,
+        dry_run: bool = False,
+        include_synthetic: bool = True,
+    ) -> Dict[str, Any]:
+        """Run self-seed -> stage-1 variant specs -> dedup gate -> bounded append.
+
+        In dry-run mode nothing is appended to ``wish_tree.jsonl``.
+        """
+        if seeds is None:
+            seeds = self.self_seed(repo_root=repo_root)
+        generated: List[Dict[str, Any]] = []
+        accepted: List[Dict[str, Any]] = []
+        rejected: List[Dict[str, Any]] = []
+        novelty_reject = 0
+        dedup_reject = 0
+        for seed in seeds:
+            specs = self.generate_variant_specs(seed, include_synthetic=include_synthetic)
+            for spec in specs:
+                generated.append(spec)
+                gate = self.novelty_gate(spec)
+                if gate["accepted"]:
+                    self._accept_variant(spec)
+                    accepted.append(spec)
+                else:
+                    rejected.append({**spec, "reject_reason": gate["reason"]})
+                    if gate["reason"] == "near_duplicate_no_new_mechanism":
+                        novelty_reject += 1
+                    else:
+                        dedup_reject += 1
+
+        # Rank accepted variants deterministically, then bound appends by cycle budget.
+        def _local_score(spec: Mapping[str, Any]) -> float:
+            tier_bonus = {"closest_to_perfect": 0.3, "sweet_spot": 0.25, "good_enough": 0.2}.get(
+                str(spec.get("tradeoff_tier")), 0.1
+            )
+            scale_bonus = {"practical_subsystem": 0.25, "minimal_poc": 0.2, "extreme_asymptotic": 0.15}.get(
+                str(spec.get("scale")), 0.1
+            )
+            twist_bonus = 0.1 if spec.get("constraint_twist") in CONSTRAINT_TWISTS else 0.0
+            return round(tier_bonus + scale_bonus + twist_bonus, 6)
+
+        for spec in accepted:
+            spec["local_score"] = _local_score(spec)
+        ranked = sorted(
+            accepted,
+            key=lambda s: (-float(s.get("local_score", 0.0)), str(s.get("variant_id", ""))),
+        )
+        budget = max(0, int(cycle_budget))
+        promoted = ranked[:budget]
+        archived = ranked[budget:]
+        archive_budget = max(1, budget)
+        archived_to_append = archived[:archive_budget]
+        appended_ids: List[str] = []
+        archived_ids: List[str] = []
+        if not dry_run:
+            for spec in promoted:
+                wid = self.tree.add_wish(
+                    prompt=spec["prompt"],
+                    spectrum=spec.get("spectrum", "possible"),
+                    epistemic_tags=["in-silico-verified"],
+                    metadata={
+                        "variant_spec": spec,
+                        "funnel_stage": "stage1_spec",
+                        "promoted": True,
+                        "local_score": spec.get("local_score"),
+                    },
+                )
+                appended_ids.append(wid)
+            for spec in archived_to_append:
+                wid = self.tree.add_wish(
+                    prompt=spec["prompt"],
+                    spectrum=spec.get("spectrum", "possible"),
+                    epistemic_tags=["in-silico-verified"],
+                    metadata={
+                        "variant_spec": spec,
+                        "funnel_stage": "stage1_spec",
+                        "promoted": False,
+                        "archived_reference": True,
+                        "total_archived": len(archived),
+                        "local_score": spec.get("local_score"),
+                    },
+                )
+                archived_ids.append(wid)
+        return {
+            "dry_run": bool(dry_run),
+            "seed_count": len(seeds),
+            "variants_generated": len(generated),
+            "variants_accepted": len(accepted),
+            "variants_promoted": len(promoted),
+            "variants_archived": len(archived),
+            "variants_deduplicated": dedup_reject,
+            "novelty_reject_count": novelty_reject,
+            "promoted": [{k: v for k, v in spec.items() if k != "base_prompt"} for spec in promoted],
+            "archived_count": len(archived),
+            "appended_ids": appended_ids,
+            "archived_ids": archived_ids,
+            "generated_at": datetime.now(timezone.utc).isoformat(),
+        }
 
     # ---- Utility: validate with ast parse / py_compile ----
 

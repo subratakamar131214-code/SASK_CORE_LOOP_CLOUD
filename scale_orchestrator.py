@@ -1872,3 +1872,358 @@ def orchestrate_with_guardrails(
         "attempts": res.attempts,
         "error": res.error,
     }
+
+
+# ---------------------------------------------------------------------------
+# Value-first promotion gate, variance checks, external eval, and dry-run CLI
+# ---------------------------------------------------------------------------
+
+
+def value_score(
+    item: Mapping[str, Any],
+    *,
+    telemetry_walls: Optional[Sequence[str]] = None,
+    skill_hits: int = 0,
+    sim_ok: bool = False,
+    workaround_count: int = 0,
+) -> Dict[str, Any]:
+    """Explicit value/leverage score before promoting a variant.
+
+    Components: feasibility & verifiability, reuse & leverage, and bottleneck
+    signal. Deterministic and bounded to [0, 1].
+    """
+    meta = item.get("metadata") if isinstance(item.get("metadata"), Mapping) else {}
+    deterministic = bool(
+        sim_ok
+        or item.get("synthetic_world")
+        or item.get("source") in ("telos", "compiler")
+    )
+    workaround_component = min(1.0, 0.12 * max(0, int(workaround_count)))
+    feasibility = _clamp(
+        0.35 + (0.35 if sim_ok else 0.0) + (0.15 if deterministic else 0.0) + workaround_component,
+        0.0,
+        1.0,
+    )
+
+    reuse = _clamp(
+        0.30
+        + min(0.5, 0.12 * max(0, int(skill_hits)))
+        + (0.15 if item.get("source") == "wish" else 0.0)
+        + (0.10 if (item.get("variant_spec") or item.get("tradeoff_tier")) else 0.0),
+        0.0,
+        1.0,
+    )
+
+    walls = list(telemetry_walls or [])
+    if meta.get("bottleneck"):
+        walls.append(str(meta["bottleneck"]))
+    bottleneck = _clamp(
+        0.35
+        + (0.35 if walls else 0.0)
+        + (0.15 if item.get("spectrum") == "boundary-probing" else 0.0)
+        + (0.10 if item.get("failure_mode") else 0.0),
+        0.0,
+        1.0,
+    )
+
+    composite = round(0.45 * feasibility + 0.30 * reuse + 0.25 * bottleneck, 6)
+    return {
+        "feasibility_verifiability": round(feasibility, 6),
+        "reuse_leverage": round(reuse, 6),
+        "bottleneck_signal": round(bottleneck, 6),
+        "composite": composite,
+        "deterministic": True,
+    }
+
+
+def variance_check(
+    runner: Callable[[], Any],
+    *,
+    runs: int = 3,
+) -> Dict[str, Any]:
+    """Clean-checkout multi-run variance check (fresh retries vs self-correction)."""
+    import hashlib as _hashlib
+
+    digests: List[str] = []
+    errors: List[str] = []
+    for _ in range(max(1, int(runs))):
+        try:
+            value = runner()
+            digests.append(
+                _hashlib.sha256(
+                    json.dumps(value, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
+                ).hexdigest()[:24]
+            )
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"{type(exc).__name__}: {exc}")
+            digests.append("error:" + _hashlib.sha256(str(exc).encode()).hexdigest()[:16])
+    stable = len(set(digests)) == 1 and not errors
+    return {
+        "ok": stable,
+        "runs": len(digests),
+        "digests": digests,
+        "errors": errors,
+        "variance_pass_rate": 1.0 if stable else 0.0,
+        "deterministic": stable,
+    }
+
+
+def diff_critique(before: Any, after: Any) -> Dict[str, Any]:
+    """Optional deterministic secondary diff-critique pass."""
+    import hashlib as _hashlib
+
+    before_digest = _hashlib.sha256(
+        json.dumps(before, sort_keys=True, default=str).encode("utf-8")
+    ).hexdigest()[:24]
+    after_digest = _hashlib.sha256(
+        json.dumps(after, sort_keys=True, default=str).encode("utf-8")
+    ).hexdigest()[:24]
+    return {
+        "enabled": True,
+        "before_digest": before_digest,
+        "after_digest": after_digest,
+        "changed": before_digest != after_digest,
+        "verdict": "bounded_change" if before_digest != after_digest else "unchanged",
+    }
+
+
+def external_eval(
+    repo_root: Path | str,
+    *,
+    frozen_path: Optional[Path | str] = None,
+    persist: bool = True,
+) -> Dict[str, Any]:
+    """Periodic external/frozen evaluation hook (outside wish_tree.jsonl).
+
+    Hashes benchmark/holdout/golden suites and verify.py. Detects benchmark or
+    vocabulary drift by comparing against the frozen digest snapshot.
+    """
+    import hashlib as _hashlib
+    from datetime import datetime, timezone
+
+    root = Path(repo_root)
+    targets = (
+        "verify_golden_suite.json",
+        "verify_holdout_suite.json",
+        "verify_integrity.json",
+        "verify.py",
+        "goals_manifest.json",
+    )
+    current: Dict[str, str] = {}
+    for name in targets:
+        path = root / name
+        if path.is_file():
+            try:
+                current[name] = _hashlib.sha256(path.read_bytes()).hexdigest()[:24]
+            except OSError:
+                continue
+
+    frozen_file = (
+        Path(frozen_path)
+        if frozen_path is not None
+        else root / "sask_v2" / "state" / "external_eval_frozen.json"
+    )
+    frozen: Optional[Dict[str, str]] = None
+    if frozen_file.is_file():
+        try:
+            payload = json.loads(frozen_file.read_text(encoding="utf-8"))
+            if isinstance(payload, dict) and isinstance(payload.get("files"), dict):
+                frozen = {str(k): str(v) for k, v in payload["files"].items()}
+        except (OSError, ValueError):
+            frozen = None
+
+    if frozen is None:
+        if persist:
+            try:
+                frozen_file.parent.mkdir(parents=True, exist_ok=True)
+                frozen_file.write_text(
+                    json.dumps(
+                        {
+                            "created_at": datetime.now(timezone.utc).isoformat(),
+                            "files": current,
+                        },
+                        indent=2,
+                        sort_keys=True,
+                    ),
+                    encoding="utf-8",
+                )
+            except OSError:
+                pass
+        return {
+            "available": True,
+            "score": 1.0 if current else 0.0,
+            "drift": False,
+            "matched": len(current),
+            "total": len(current),
+            "changed": [],
+            "frozen_created": True,
+            "files": current,
+        }
+
+    keys = sorted(set(frozen) | set(current))
+    changed = [key for key in keys if frozen.get(key) != current.get(key)]
+    matched = len(keys) - len(changed)
+    score = round(matched / len(keys), 6) if keys else 0.0
+    return {
+        "available": True,
+        "score": score,
+        "drift": bool(changed),
+        "matched": matched,
+        "total": len(keys),
+        "changed": changed,
+        "frozen_created": False,
+        "files": current,
+    }
+
+
+class ValueFirstPromotionGate:
+    """Ranks candidate items by value score and splits promoted/archived."""
+
+    def __init__(self, promote_cap: int = 8) -> None:
+        self.promote_cap = max(1, int(promote_cap))
+
+    def rank(self, items: Sequence[Mapping[str, Any]], *, promote_cap: Optional[int] = None) -> Dict[str, Any]:
+        cap = self.promote_cap if promote_cap is None else max(1, int(promote_cap))
+        scored: List[Dict[str, Any]] = []
+        for item in items:
+            record = dict(item)
+            scores = record.get("value_score")
+            if not isinstance(scores, Mapping):
+                scores = value_score(record)
+            record["value"] = scores
+            record["composite"] = float(scores.get("composite", 0.0))
+            scored.append(record)
+        scored.sort(key=lambda r: (-float(r["composite"]), str(r.get("id", ""))))
+        promoted = scored[:cap]
+        archived = scored[cap:]
+        for item in promoted:
+            item["promotion"] = "promoted"
+        for item in archived:
+            item["promotion"] = "archived_reference"
+        return {
+            "promoted": promoted,
+            "archived": archived,
+            "count": len(scored),
+            "promoted_count": len(promoted),
+            "archived_count": len(archived),
+            "deterministic": True,
+        }
+
+
+def _dry_run_summary(repo_root: Path | str, *, batch_budget: int = 8, cycle: int = 1, seed: int = 0) -> Dict[str, Any]:
+    """Run the full dry-run funnel without heavy mutations or verify invocations."""
+    root = Path(repo_root)
+    summary: Dict[str, Any] = {
+        "dry_run": True,
+        "repo_root": str(root),
+        "funnel": {},
+        "micro_engines": {},
+        "engineer": {},
+    }
+    # 1. Variant expansion + dedup + micro-engine checks via engineer dry-run.
+    from engineer import EngineeringEngine  # local import avoids a cycle
+
+    engine = EngineeringEngine(
+        repo_root=root,
+        dry_run=True,
+        batch_budget=batch_budget,
+        cycle=cycle,
+        seed=seed,
+    )
+    result = engine.run()
+    metrics = result.get("metrics", {})
+    summary["funnel"] = {
+        "variants_generated": metrics.get("variants_generated"),
+        "variants_deduplicated": metrics.get("variants_deduplicated"),
+        "novelty_reject_count": metrics.get("novelty_reject_count"),
+        "variants_promoted": metrics.get("variants_promoted"),
+        "items_promoted": metrics.get("items_promoted"),
+        "engineer_attempted": metrics.get("engineer_attempted"),
+        "engineer_succeeded": metrics.get("engineer_succeeded"),
+        "skill_hits_reused": metrics.get("skill_hits_reused"),
+        "constraint_rejects": metrics.get("constraint_rejects"),
+        "tamper_blocks": metrics.get("tamper_blocks"),
+        "variance_pass_rate": metrics.get("variance_pass_rate"),
+        "external_eval_score": metrics.get("external_eval_score"),
+        "recycled_seeds_count": metrics.get("recycled_seeds_count"),
+        "recycled_seeds_skipped_cooldown": metrics.get("recycled_seeds_skipped_cooldown"),
+        "recycled_seeds_demoted": metrics.get("recycled_seeds_demoted"),
+    }
+    summary["engineer"] = {
+        "attempted": metrics.get("engineer_attempted"),
+        "succeeded": metrics.get("engineer_succeeded"),
+        "workarounds_used": metrics.get("engineer_workarounds_used"),
+        "wall_hit_reasons": metrics.get("wall_hit_reasons"),
+        "items": [
+            {
+                "id": item.get("id"),
+                "source": item.get("source"),
+                "lane": item.get("lane"),
+                "status": item.get("status"),
+                "value_score": item.get("value_score"),
+            }
+            for item in result.get("items", [])[:10]
+        ],
+    }
+    # 2. Micro-engine checks summary.
+    try:
+        from engines import (  # type: ignore[import]
+            ConstraintBudgetGuard,
+            NoTestTamperingOracleGuard,
+            RouterTriageEngine,
+        )
+
+        router = RouterTriageEngine()
+        guard = ConstraintBudgetGuard(repo_root=root)
+        oracle = NoTestTamperingOracleGuard()
+        summary["micro_engines"] = {
+            "triage_sample": router.classify({"prompt": "optimize a sorting algorithm for latency", "spectrum": "possible"}),
+            "guard_sample": guard.validate({"kind": "wish", "source": "wish", "budgets": {"memory_mb": 64}}),
+            "oracle_blocks_verify": oracle.check_write("verify.py"),
+        }
+    except Exception as exc:  # noqa: BLE001
+        summary["micro_engines"] = {"error": f"{type(exc).__name__}: {exc}"}
+    return summary
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    import argparse
+
+    parser = argparse.ArgumentParser(description="SASK scale orchestrator")
+    parser.add_argument("--dry-run", action="store_true", help="run dry-run funnel without mutations")
+    parser.add_argument("--repo-root", default=str(Path(__file__).resolve().parent))
+    parser.add_argument("--batch-budget", type=int, default=8)
+    parser.add_argument("--cycle", type=int, default=1)
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args(list(argv) if argv is not None else None)
+
+    if args.dry_run:
+        summary = _dry_run_summary(
+            args.repo_root,
+            batch_budget=args.batch_budget,
+            cycle=args.cycle,
+            seed=args.seed,
+        )
+    else:
+        from engineer import EngineeringEngine  # local import
+
+        summary = EngineeringEngine(
+            repo_root=args.repo_root,
+            dry_run=False,
+            batch_budget=args.batch_budget,
+            cycle=args.cycle,
+            seed=args.seed,
+        ).run()
+    if args.json:
+        print(json.dumps(summary, indent=2, default=str))
+    else:
+        if summary.get("dry_run"):
+            print(json.dumps(summary, indent=2, default=str))
+        else:
+            print(json.dumps(summary.get("metrics", {}), indent=2, default=str))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

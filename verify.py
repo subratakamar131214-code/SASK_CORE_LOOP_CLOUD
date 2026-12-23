@@ -147,7 +147,7 @@ class AncestralRegressionGate:
     """Ancestral regression gate combining overthinking consensus with an ego ratchet."""
 
     def __init__(self, ratchet_path: Optional[Path] = None) -> None:
-        self.ratchet = EgoRatchet(ratchet_path=ratchet_path)
+        self.ratchet = EgoRatchet(state_path=ratchet_path)
 
     def evaluate(self, report: VerificationReport, depth: int) -> Dict[str, Any]:
         """Apply the ego ratchet to a consensus report, mutating it on regression."""
@@ -1460,7 +1460,8 @@ class VerificationResultCache:
 class ZeroTrustPipeline:
     """Tiered zero-trust verification pipeline for candidate changes."""
 
-    def __init__(self) -> None:
+    def __init__(self, root: Optional[Path] = None) -> None:
+        self.root = Path(root) if root is not None else None
         self.verifier = VerificationRunner()
 
     def evaluate(self, spec: CandidateSpec) -> VerificationVerdict:

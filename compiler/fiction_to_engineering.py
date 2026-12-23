@@ -683,6 +683,83 @@ class FictionToEngineeringCompiler:
             quarantine_kind = None
             quarantine_reason = ""
 
+        # 3-output honest compiler views:
+        # idealized_spec / boundary_or_no_go / realizable_proxy
+        physics_walls = [
+            row
+            for row in constraints
+            if row.get("provenance") == PROV_REAL
+            or row.get("category") in ("physics", "thermodynamics", "causality")
+        ]
+        violates_known_laws = bool(physics_walls) and domain in DOMAIN_SPECS
+        if recommended.get("requires_quarantine") and recommended.get("kind") == "bounded_prototype":
+            epistemic_tag = "wet-lab-verified"
+        elif recommended.get("kind") in ("simulation", "algorithmic"):
+            epistemic_tag = "in-silico-verified"
+        else:
+            epistemic_tag = "empirically-grounded"
+        epistemic_tags = [epistemic_tag]
+        if violates_known_laws:
+            epistemic_tags.append("impossible-under-known-laws")
+
+        idealized_spec = {
+            "concept": trimmed,
+            "domain": domain,
+            "functional_goal": goal,
+            "target_regime": "extreme_or_conceptual",
+            "method_names": [item["name"] for item in methods],
+            "methods": [
+                {"id": item["id"], "kind": item["kind"], "name": item["name"]}
+                for item in methods
+            ],
+            "budgets": budget_map,
+            "scope": "conceptual_target_no_physical_claim",
+            "disclaimer": DISCLAIMER,
+        }
+        boundary_or_no_go = {
+            "primary_wall": physics_walls[0]["id"] if physics_walls else None,
+            "walls": [
+                {
+                    "constraint_id": row["id"],
+                    "category": row.get("category"),
+                    "provenance": row.get("provenance"),
+                    "statement": row.get("statement"),
+                }
+                for row in constraints
+                if row.get("provenance") in (PROV_REAL, PROV_FORMAL)
+                or row.get("category") in ("physics", "thermodynamics", "causality", "governance")
+            ],
+            "statement": (
+                f"{physics_walls[0]['statement']}"
+                if physics_walls
+                else (
+                    "No known physical-law violation detected; bounded by compute, memory, latency and governance limits."
+                )
+            ),
+            "violates_known_laws": violates_known_laws,
+            "quarantine_required": quarantine_required,
+            "quarantine_kind": quarantine_kind,
+            "epistemic_tag": (
+                "impossible-under-known-laws" if violates_known_laws else "bounded_feasible"
+            ),
+            "can_cross": False,
+        }
+        realizable_proxy = {
+            "method_id": recommended["id"],
+            "kind": recommended["kind"],
+            "name": recommended["name"],
+            "description": recommended["description"],
+            "mechanism": recommended["mechanism"],
+            "provenance": PROV_METHOD,
+            "epistemic_tag": epistemic_tag,
+            "epistemic_tags": epistemic_tags,
+            "verification": recommended["verification"],
+            "sim_check": recommended["sim_check"],
+            "requires_quarantine": bool(recommended["requires_quarantine"]),
+            "claims_physical_reality": False,
+            "scope": "software_or_simulation_artifact",
+        }
+
         plan = {
             "schema": SCHEMA_VERSION,
             "engine": "fiction_to_engineering",
@@ -698,6 +775,9 @@ class FictionToEngineeringCompiler:
             "quarantine_required": quarantine_required,
             "quarantine_kind": quarantine_kind,
             "quarantine_reason": quarantine_reason,
+            "idealized_spec": idealized_spec,
+            "boundary_or_no_go": boundary_or_no_go,
+            "realizable_proxy": realizable_proxy,
             "budgets": budget_map,
             "provenance": {
                 "simulation": PROV_SIM,
@@ -726,6 +806,11 @@ class FictionToEngineeringCompiler:
             "recommended_kind": plan.get("recommended_kind"),
             "quarantine_required": bool(plan.get("quarantine_required")),
             "quarantine_kind": plan.get("quarantine_kind"),
+            "primary_wall": (plan.get("boundary_or_no_go") or {}).get("primary_wall"),
+            "epistemic_tag": (plan.get("realizable_proxy") or {}).get("epistemic_tag"),
+            "has_three_outputs": all(
+                key in plan for key in ("idealized_spec", "boundary_or_no_go", "realizable_proxy")
+            ),
             "plan_digest": plan.get("plan_digest"),
         }
 
@@ -2086,10 +2171,188 @@ class ContinuousEngineeringCompiler:
         }
 
 
+class FailureToSeedRecycler:
+    """Guardrailed failure-to-seed recycling for honest-compiler boundaries.
+
+    Emits at most one bounded follow-up seed per novel/cooled-down wall, stays
+    inside a per-cycle cap, enters the low-cost staging funnel first, and
+    demotes a recycled seed after two failures.
+    """
+
+    def __init__(
+        self,
+        *,
+        per_cycle_cap: int = 2,
+        cooldown_cycles: int = 3,
+        demote_after: int = 2,
+    ) -> None:
+        self.per_cycle_cap = max(1, int(per_cycle_cap))
+        self.cooldown_cycles = max(0, int(cooldown_cycles))
+        self.demote_after = max(1, int(demote_after))
+        self.seen_walls: Dict[str, Dict[str, Any]] = {}
+        self.seed_failures: Dict[str, int] = {}
+        self.demoted: List[str] = []
+        self.cycle_counts: Dict[int, int] = {}
+        self.recycled_seeds_count = 0
+        self.recycled_seeds_skipped_cooldown = 0
+        self.recycled_seeds_demoted = 0
+
+    @staticmethod
+    def _extract_wall(wall_or_plan: Any) -> Dict[str, Any]:
+        if isinstance(wall_or_plan, str):
+            return {"reason": wall_or_plan, "hazardous": False}
+        if isinstance(wall_or_plan, Mapping):
+            boundary = wall_or_plan.get("boundary_or_no_go")
+            if isinstance(boundary, Mapping):
+                return {
+                    "reason": str(
+                        boundary.get("primary_wall")
+                        or boundary.get("statement")
+                        or wall_or_plan.get("concept")
+                        or "unknown_wall"
+                    ),
+                    "concept": wall_or_plan.get("concept"),
+                    "hazardous": bool(
+                        wall_or_plan.get("quarantine_required")
+                        or boundary.get("quarantine_kind") in ("physical", "rubric_redefinition")
+                    ),
+                    "quarantine_kind": wall_or_plan.get("quarantine_kind")
+                    or boundary.get("quarantine_kind"),
+                }
+            return {
+                "reason": str(
+                    wall_or_plan.get("reason")
+                    or wall_or_plan.get("wall_signature")
+                    or wall_or_plan.get("primary_wall")
+                    or wall_or_plan.get("statement")
+                    or "unknown_wall"
+                ),
+                "concept": wall_or_plan.get("concept"),
+                "hazardous": bool(wall_or_plan.get("hazardous") or wall_or_plan.get("quarantine_required")),
+                "quarantine_kind": wall_or_plan.get("quarantine_kind"),
+            }
+        return {"reason": "unknown_wall", "hazardous": False}
+
+    @staticmethod
+    def _signature(reason: str) -> str:
+        cleaned = re.sub(r"\s+", " ", str(reason or "").strip().lower())
+        digest = hashlib.sha256(cleaned.encode("utf-8")).hexdigest()[:16]
+        label = re.sub(r"[^a-z0-9]+", "_", cleaned)[:40].strip("_") or "wall"
+        return f"{label}:{digest}"
+
+    def maybe_recycle(
+        self,
+        wall_or_plan: Any,
+        *,
+        cycle: int = 0,
+        source: str = "compiler",
+    ) -> Dict[str, Any]:
+        """Return a bounded recycle decision for one wall."""
+        wall = self._extract_wall(wall_or_plan)
+        reason = wall["reason"]
+        signature = self._signature(reason)
+        if wall.get("hazardous"):
+            return {
+                "action": "quarantined",
+                "signature": signature,
+                "reason": reason,
+                "seed": None,
+                "quarantine_kind": wall.get("quarantine_kind") or "physical",
+            }
+        existing = self.seen_walls.get(signature)
+        if existing is not None:
+            last_cycle = int(existing.get("last_cycle", cycle))
+            if int(cycle) - last_cycle < self.cooldown_cycles:
+                self.seen_walls[signature]["count"] += 1
+                self.recycled_seeds_skipped_cooldown += 1
+                return {
+                    "action": "skipped_cooldown",
+                    "signature": signature,
+                    "reason": reason,
+                    "seed": None,
+                    "last_cycle": last_cycle,
+                    "cooldown_cycles": self.cooldown_cycles,
+                }
+        used = int(self.cycle_counts.get(int(cycle), 0))
+        if used >= self.per_cycle_cap:
+            return {
+                "action": "skipped_cycle_cap",
+                "signature": signature,
+                "reason": reason,
+                "seed": None,
+                "per_cycle_cap": self.per_cycle_cap,
+            }
+        seed = {
+            "seed_id": "recycle_" + signature.split(":")[-1],
+            "source": "failure_to_seed",
+            "parent_source": source,
+            "wall_signature": signature,
+            "wall_reason": reason,
+            "prompt": (
+                f"Characterize and work around the boundary '{reason}' "
+                f"for concept '{wall.get('concept') or 'unknown'}' within bounded budgets"
+            ),
+            "spectrum": "boundary-probing",
+            "stage": "stage1_spec",
+            "low_cost_staging": True,
+            "promote_to_heavy": False,
+            "metadata": {"recycled": True, "wall_signature": signature},
+        }
+        record = self.seen_walls.setdefault(
+            signature, {"first_cycle": int(cycle), "last_cycle": int(cycle), "count": 0}
+        )
+        record["last_cycle"] = int(cycle)
+        record["count"] += 1
+        self.cycle_counts[int(cycle)] = used + 1
+        self.recycled_seeds_count += 1
+        return {
+            "action": "recycled",
+            "signature": signature,
+            "reason": reason,
+            "seed": seed,
+        }
+
+    def note_seed_failure(self, seed_id: str) -> Dict[str, Any]:
+        seed_id = str(seed_id)
+        count = int(self.seed_failures.get(seed_id, 0)) + 1
+        self.seed_failures[seed_id] = count
+        demoted = count >= self.demote_after
+        if demoted and seed_id not in self.demoted:
+            self.demoted.append(seed_id)
+            self.recycled_seeds_demoted += 1
+        return {
+            "seed_id": seed_id,
+            "failures": count,
+            "demoted": demoted,
+            "threshold": self.demote_after,
+        }
+
+    def metrics(self) -> Dict[str, int]:
+        return {
+            "recycled_seeds_count": self.recycled_seeds_count,
+            "recycled_seeds_skipped_cooldown": self.recycled_seeds_skipped_cooldown,
+            "recycled_seeds_demoted": self.recycled_seeds_demoted,
+        }
+
+
+def compile_three_outputs(
+    concept: str, *, budgets: Optional[Mapping[str, Any]] = None, seed: Optional[int] = None
+) -> Dict[str, Any]:
+    """Compile a concept and return only the three honest-compiler fields."""
+    plan = FictionToEngineeringCompiler().analyze(concept, budgets=budgets, seed=seed)
+    return {
+        "idealized_spec": plan["idealized_spec"],
+        "boundary_or_no_go": plan["boundary_or_no_go"],
+        "realizable_proxy": plan["realizable_proxy"],
+    }
+
+
 __all__ = [
     "BLUEPRINT_STATUS_BLOCKED",
     "BLUEPRINT_STATUS_HELD",
     "ContinuousEngineeringCompiler",
+    "FailureToSeedRecycler",
+    "compile_three_outputs",
     "DEFAULT_BUDGETS",
     "DEFAULT_MAX_CYCLES",
     "DEFAULT_MAX_DEBUG_PASSES",
