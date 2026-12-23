@@ -3,7 +3,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 SESSION_MAX_SECONDS="${SESSION_MAX_SECONDS:-6300}"
 CONTROL_URL="${CONTROL_URL:-}"
 HEALTHCHECKS_PING_URL="${HEALTHCHECKS_PING_URL:-}"
@@ -11,12 +11,24 @@ HEARTBEAT_URL="${HEARTBEAT_URL:-}"
 AUTO_PUSH_SAFE="${AUTO_PUSH_SAFE:-0}"
 LOCKFILE="/tmp/sask_telos.lock"
 
-# Acquire flock so only one session runs at a time
-exec 9>"$LOCKFILE"
-if ! flock -n 9; then
-  echo "Another session is running. Exiting."
-  exit 0
+# Acquire a single-session lock (flock when available, portable mkdir fallback)
+if command -v flock >/dev/null 2>&1; then
+  exec 9>"$LOCKFILE"
+  if ! flock -n 9; then
+    echo "Another session is running. Exiting."
+    exit 0
+  fi
+else
+  LOCKDIR="${LOCKFILE}.d"
+  if ! mkdir "$LOCKDIR" 2>/dev/null; then
+    echo "Another session is running. Exiting."
+    exit 0
+  fi
+  echo "$$" > "$LOCKFILE"
+  trap 'rm -f "$LOCKFILE"; rmdir "$LOCKDIR" 2>/dev/null || true' EXIT
 fi
+
+echo "SASK runner boot: commit $(git -C "$REPO_ROOT" rev-parse --short HEAD 2>/dev/null || echo unknown) at $(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
 # Load .env safely if present (never export secrets to environment)
 ENVE="$REPO_ROOT/.env"
