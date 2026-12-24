@@ -182,6 +182,13 @@ class EngineeringEngine:
         except Exception:
             self.discovery = None
             self.silent_fallbacks.append("discovery_kernel_unavailable")
+        try:
+            from core.fence_ledger import FenceLedger  # type: ignore[import]
+
+            self.fence_ledger = FenceLedger(repo_root=self.repo_root, dry_run=self.dry_run)
+        except Exception:
+            self.fence_ledger = None
+            self.silent_fallbacks.append("fence_ledger_unavailable")
 
     # ------------------------------------------------------------------
     # State / lock / telemetry helpers
@@ -445,6 +452,78 @@ class EngineeringEngine:
                 plan = compiler.analyze(concept, budgets=self._budgets(), seed=self.seed)
             except Exception:
                 continue
+
+            # Fence ledger: negative-cache guard before re-deriving a dead-end.
+            boundary = plan.get("boundary_or_no_go") or {}
+            constraint_ids = [c.get("id") for c in (plan.get("constraints") or [])]
+            signature_hash = _digest(
+                {
+                    "concept": concept,
+                    "constraints": constraint_ids,
+                    "blocking_principle": boundary.get("blocking_principle"),
+                }
+            )
+            if getattr(self, "fence_ledger", None) is not None:
+                try:
+                    if self.fence_ledger.check_negative_cache(signature_hash):
+                        # skip identical dead-end framing
+                        continue
+                except Exception:
+                    self.silent_fallbacks.append("fence_cache_check_failed")
+
+            # One-shot fence falsification audit before locking.
+            audit_ok = True
+            audit_info: Optional[Dict[str, Any]] = None
+            if getattr(self, "fence_ledger", None) is not None:
+                try:
+                    from core.fence_ledger import FenceEntry  # type: ignore[import]
+
+                    entry = self.fence_ledger.record_boundary(
+                        blocking_principle=str(boundary.get("blocking_principle") or "complexity_bound"),
+                        signature_hash=signature_hash,
+                        source_module="compiler/fiction_to_engineering.py",
+                        status="watch",
+                        value_tier="medium",
+                        reopen_triggers=[
+                            "new_oracle_or_micro_engine",
+                            "model_upgrade",
+                            "corroborated_telemetry_shift",
+                            "human_assumption_relaxation",
+                        ],
+                        parent_wish_id="",
+                        linked_proxy_ids=[
+                            p.get("method_id") for p in (plan.get("realizable_proxies") or [])
+                        ],
+                    )
+
+                    def _auditor(e: Any) -> Tuple[bool, str]:
+                        if not e.get("blocking_principle"):
+                            return False, "missing blocking principle"
+                        if not (plan.get("constraints") or []):
+                            return False, "missing constraints"
+                        return True, "confirmed"
+
+                    audit_ok, audit_info = self.fence_ledger.audit_boundary(
+                        entry, _auditor, dry_run=self.dry_run
+                    )
+                except Exception:
+                    self.silent_fallbacks.append("fence_audit_failed")
+
+            # Claim-level decomposition for high-value boundaries.
+            if getattr(self, "fence_ledger", None) is not None and boundary.get("violates_known_laws"):
+                try:
+                    sub_claims = [
+                        {
+                            "value_tier": "low",
+                            "linked_proxy_ids": [p.get("method_id")],
+                        }
+                        for p in (plan.get("realizable_proxies") or [])
+                    ]
+                    if sub_claims:
+                        self.fence_ledger.decompose_claim(entry, sub_claims=sub_claims)
+                except Exception:
+                    self.silent_fallbacks.append("claim_decomposition_failed")
+
             items.append(
                 {
                     "id": "compiler_" + _digest(plan.get("plan_digest") or concept)[:12],
@@ -460,6 +539,12 @@ class EngineeringEngine:
                     "idealized_spec": plan.get("idealized_spec"),
                     "boundary_or_no_go": plan.get("boundary_or_no_go"),
                     "realizable_proxy": plan.get("realizable_proxy"),
+                    "realizable_proxies": plan.get("realizable_proxies"),
+                    "candidate_proxies": plan.get("candidate_proxies"),
+                    "branching_proxies": plan.get("branching_proxies"),
+                    "fence_audit_ok": bool(audit_ok),
+                    "fence_audit_info": audit_info,
+                    "signature_hash": signature_hash,
                     "quarantine_required": bool(plan.get("quarantine_required")),
                     "quarantine_kind": plan.get("quarantine_kind"),
                     "hazardous": bool(
@@ -855,6 +940,21 @@ class EngineeringEngine:
             self.distiller.ingest_telemetry_path(self.repo_root / "cycle_telemetry.jsonl")
         except Exception:
             self.silent_fallbacks.append("telemetry_distill_failed")
+
+        # Dormant wake-up check for fenced watch entries (zero compute by default).
+        if getattr(self, "fence_ledger", None) is not None:
+            try:
+                current_state = {
+                    "new_oracle_or_micro_engine": False,
+                    "model_upgrade": False,
+                    "corroborated_telemetry_shift": False,
+                    "human_assumption_relaxation": False,
+                }
+                for entry in self.fence_ledger.entries():
+                    if entry.get("status") == "watch":
+                        self.fence_ledger.check_wakeup(entry, current_state=current_state)
+            except Exception:
+                self.silent_fallbacks.append("fence_wakeup_check_failed")
 
         metrics: Dict[str, Any] = {key: 0 for key in REQUIRED_METRIC_KEYS}
         metrics["dry_run"] = bool(self.dry_run)

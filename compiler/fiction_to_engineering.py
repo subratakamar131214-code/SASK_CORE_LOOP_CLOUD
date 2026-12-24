@@ -798,6 +798,51 @@ class FictionToEngineeringCompiler:
             "benchmark_target_id": f"benchmark:{recommended.get('id')}",
         }
 
+        # 4. Branching proxies: emit several trade-off-ranked candidate proxies
+        # rather than claiming a single unique "closest" approximation.
+        optimization_axes = (
+            "strictest_proof",
+            "fastest_sim",
+            "lowest_cost",
+            "smallest_footprint",
+        )
+        candidate_proxies: List[Dict[str, Any]] = []
+        for idx, method in enumerate(methods):
+            axis = optimization_axes[idx % len(optimization_axes)]
+            candidate_proxies.append(
+                {
+                    "method_id": method.get("id"),
+                    "kind": method.get("kind"),
+                    "name": method.get("name"),
+                    "description": method.get("description"),
+                    "mechanism": method.get("mechanism"),
+                    "optimization_axis": axis,
+                    "composite": method.get("composite"),
+                    "feasibility": method.get("feasibility"),
+                    "leverage": method.get("leverage"),
+                    "testability": method.get("testability"),
+                    "provenance": method.get("provenance"),
+                    "verification": method.get("verification"),
+                    "sim_check": method.get("sim_check"),
+                    "requires_quarantine": bool(method.get("requires_quarantine")),
+                    "claims_physical_reality": False,
+                    "benchmark_target": {
+                        "target": f"held-out verification of {method.get('name')}",
+                        "metric": "max_error <= declared tolerance",
+                        "pass_criteria": [check.get("pass_condition") for check in (method.get("verification") or [])],
+                        "reproducibility": "seeded rerun with identical inputs",
+                        "sim_check": method.get("sim_check"),
+                    },
+                    "benchmark_target_id": f"benchmark:{method.get('id')}",
+                    "rank": idx + 1,
+                }
+            )
+        candidate_proxies.sort(key=lambda p: (-float(p.get("composite", 0.0)), str(p.get("method_id"))))
+        for rank, proxy in enumerate(candidate_proxies, start=1):
+            proxy["rank"] = rank
+        realizable_proxies = candidate_proxies
+        branching_proxies = candidate_proxies
+
         plan = {
             "schema": SCHEMA_VERSION,
             "engine": "fiction_to_engineering",
@@ -816,6 +861,9 @@ class FictionToEngineeringCompiler:
             "idealized_spec": idealized_spec,
             "boundary_or_no_go": boundary_or_no_go,
             "realizable_proxy": realizable_proxy,
+            "realizable_proxies": realizable_proxies,
+            "candidate_proxies": candidate_proxies,
+            "branching_proxies": branching_proxies,
             "budgets": budget_map,
             "provenance": {
                 "simulation": PROV_SIM,

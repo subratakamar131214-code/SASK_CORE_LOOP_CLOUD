@@ -324,15 +324,31 @@ class WishEngine:
     malformed tokens never corrupt files or tests.
     """
 
-    def __init__(self, tree: Optional[WishTree] = None, lexicon: Optional[Dict[str, str]] = None) -> None:
+    def __init__(self, tree: Optional[WishTree] = None, lexicon: Optional[Dict[str, str]] = None, repo_root: Optional[Path | str] = None) -> None:
         self.tree = tree or WishTree()
         self.lexicon = lexicon or {}
+        self.repo_root = Path(repo_root) if repo_root is not None else None
         self.prompt_version = "v1"
         self._ingest_lock = threading.Lock()
         self._execution_semaphore = threading.Semaphore(MAX_WORKERS)
         self._seen_variant_signatures: set = set()
         self._seen_variant_texts: set = set()
         self._load_seen_signatures()
+        try:
+            from core.fence_ledger import FenceLedger  # type: ignore[import]
+
+            self.fence_ledger = FenceLedger(repo_root=self.repo_root, dry_run=False)
+        except Exception:
+            self.fence_ledger = None
+
+    def check_fence_cache(self, signature_hash: str) -> bool:
+        """Negative-cache probe against the fence ledger (if available)."""
+        if getattr(self, "fence_ledger", None) is None:
+            return False
+        try:
+            return bool(self.fence_ledger.check_negative_cache(signature_hash))
+        except Exception:
+            return False
 
     def _load_seen_signatures(self) -> None:
         """Rebuild novelty-gate state from existing wish-tree entries."""
