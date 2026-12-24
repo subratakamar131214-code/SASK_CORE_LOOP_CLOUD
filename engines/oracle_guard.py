@@ -27,6 +27,9 @@ PROTECTED_PATTERNS = (
     "*oracle*",
     "*oracles*",
     "*assertion*",
+    "*verifier_manifest*",
+    "verifier_manifest*",
+    "config/verifier_manifest*",
 )
 
 

@@ -189,6 +189,17 @@ class EngineeringEngine:
         except Exception:
             self.fence_ledger = None
             self.silent_fallbacks.append("fence_ledger_unavailable")
+        try:
+            from core.verifier_provisioner import VerifierProvisioner  # type: ignore[import]
+
+            self.verifier_provisioner = VerifierProvisioner(
+                repo_root=self.repo_root,
+                dry_run=self.dry_run,
+                telemetry_path=self.repo_root / "cycle_telemetry.jsonl",
+            )
+        except Exception:
+            self.verifier_provisioner = None
+            self.silent_fallbacks.append("verifier_provisioner_unavailable")
 
     # ------------------------------------------------------------------
     # State / lock / telemetry helpers
@@ -955,6 +966,13 @@ class EngineeringEngine:
                         self.fence_ledger.check_wakeup(entry, current_state=current_state)
             except Exception:
                 self.silent_fallbacks.append("fence_wakeup_check_failed")
+
+        # Safe verifier provisioner maintenance (demand-driven, guarded).
+        if getattr(self, "verifier_provisioner", None) is not None:
+            try:
+                self.verifier_provisioner.maintenance(dry_run=self.dry_run)
+            except Exception:
+                self.silent_fallbacks.append("verifier_provisioner_maintenance_failed")
 
         metrics: Dict[str, Any] = {key: 0 for key in REQUIRED_METRIC_KEYS}
         metrics["dry_run"] = bool(self.dry_run)
