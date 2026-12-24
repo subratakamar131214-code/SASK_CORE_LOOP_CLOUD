@@ -175,6 +175,13 @@ class EngineeringEngine:
         )
         self.silent_fallbacks: List[str] = []
         self.state: Dict[str, Any] = self._load_state()
+        try:
+            from core.discovery_kernel import DiscoveryKernel  # type: ignore[import]
+
+            self.discovery = DiscoveryKernel(repo_root=self.repo_root, dry_run=self.dry_run)
+        except Exception:
+            self.discovery = None
+            self.silent_fallbacks.append("discovery_kernel_unavailable")
 
     # ------------------------------------------------------------------
     # State / lock / telemetry helpers
@@ -975,6 +982,12 @@ class EngineeringEngine:
             )
             if succeeded:
                 metrics["engineer_succeeded"] += 1
+            # Open-ended breadth trigger on repeated walls.
+            if walls and getattr(self, "discovery", None) is not None:
+                try:
+                    self.discovery.on_failure_wall(walls[0], failure_count=2, dry_run=self.dry_run)
+                except Exception:
+                    self.silent_fallbacks.append("discovery_breadth_failed")
             record_entry = {
                 "id": item.get("id"),
                 "source": item.get("source"),
@@ -1001,6 +1014,11 @@ class EngineeringEngine:
         archived = eligible[self.batch_budget :]
         for entry in promoted:
             entry["promotion"] = "promoted"
+            if getattr(self, "discovery", None) is not None:
+                try:
+                    self.discovery.on_verified_promotion(entry, operator="TIGHTEN_BOUND", dry_run=self.dry_run)
+                except Exception:
+                    self.silent_fallbacks.append("discovery_depth_failed")
         for entry in archived:
             entry["promotion"] = "archived_reference"
         metrics["items_promoted"] = len(promoted)

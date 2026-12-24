@@ -692,6 +692,33 @@ class FictionToEngineeringCompiler:
             or row.get("category") in ("physics", "thermodynamics", "causality")
         ]
         violates_known_laws = bool(physics_walls) and domain in DOMAIN_SPECS
+
+        # Exact blocking principle for the boundary/no-go view.
+        primary_wall_id = physics_walls[0]["id"] if physics_walls else (constraints[0]["id"] if constraints else None)
+        principle_map = {
+            "energy_conservation": "thermodynamic_law",
+            "second_law_thermodynamics": "thermodynamic_law",
+            "mass_energy_ledger": "conservation_law",
+            "causality": "physical_law",
+            "information_speed_limit": "physical_law",
+            "finite_compute_budget": "complexity_bound",
+            "finite_memory_budget": "hardware_limit",
+            "finite_latency_budget": "complexity_bound",
+            "measurement_noise_floor": "information_bound",
+            "hardware_envelope": "hardware_limit",
+            "locked_evaluation_rules": "governance_rule",
+        }
+        blocking_principle = principle_map.get(str(primary_wall_id), "complexity_bound")
+        principle_phrase = {
+            "undecidability": "undecidability",
+            "complexity_bound": "complexity bound",
+            "conservation_law": "conservation/thermodynamic law",
+            "thermodynamic_law": "conservation/thermodynamic law",
+            "hardware_limit": "hardware limit",
+            "physical_law": "physical law",
+            "information_bound": "information bound",
+            "governance_rule": "governance rule",
+        }.get(blocking_principle, blocking_principle.replace("_", " "))
         if recommended.get("requires_quarantine") and recommended.get("kind") == "bounded_prototype":
             epistemic_tag = "wet-lab-verified"
         elif recommended.get("kind") in ("simulation", "algorithmic"):
@@ -717,6 +744,9 @@ class FictionToEngineeringCompiler:
             "disclaimer": DISCLAIMER,
         }
         boundary_or_no_go = {
+            "blocking_principle": blocking_principle,
+            "blocking_principle_name": principle_phrase,
+            "principle": principle_phrase,
             "primary_wall": physics_walls[0]["id"] if physics_walls else None,
             "walls": [
                 {
@@ -758,6 +788,14 @@ class FictionToEngineeringCompiler:
             "requires_quarantine": bool(recommended["requires_quarantine"]),
             "claims_physical_reality": False,
             "scope": "software_or_simulation_artifact",
+            "benchmark_target": {
+                "target": "held-out verification of the recommended pathway",
+                "metric": "max_error <= declared tolerance",
+                "pass_criteria": [check.get("pass_condition") for check in (recommended.get("verification") or [])],
+                "reproducibility": "seeded rerun with identical inputs",
+                "sim_check": recommended.get("sim_check"),
+            },
+            "benchmark_target_id": f"benchmark:{recommended.get('id')}",
         }
 
         plan = {
