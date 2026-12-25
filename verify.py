@@ -1228,6 +1228,29 @@ def main():
 main()'''
 
 
+_SECRET_ENV_TOKENS = frozenset(
+    {
+        "KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "PWD", "CREDENTIAL",
+        "CREDENTIALS", "AUTH", "AUTHORIZATION", "COOKIE", "COOKIES", "SESSION",
+        "PRIVATE", "CERT", "CERTIFICATE", "PASSPHRASE", "SIGNATURE",
+    }
+)
+
+
+def sanitize_subprocess_env(env: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+    """Return a copy of *env* with secret-looking variables removed."""
+    source = os.environ if env is None else env
+    clean: Dict[str, str] = {}
+    for key, value in source.items():
+        tokens = [tok for tok in re.split(r"[^A-Za-z0-9]+", str(key).upper()) if tok]
+        if any(tok in _SECRET_ENV_TOKENS for tok in tokens):
+            continue
+        if isinstance(value, str) and re.search(r"://[^/\s:@]+:[^/\s@]+@", value):
+            continue
+        clean[str(key)] = str(value)
+    return clean
+
+
 class SubprocessSandbox:
     """Tier-1 deterministic subprocess envelope with wall-clock and RAM ceilings."""
 
@@ -1265,7 +1288,7 @@ class SubprocessSandbox:
                 ),
                 encoding="utf-8",
             )
-            env = os.environ.copy()
+            env = sanitize_subprocess_env()
             env.update(
                 {
                     "PYTHONHASHSEED": "0",
@@ -1667,7 +1690,125 @@ def record_execution_claim(
             }
         )
 
-    return report
+        return report
+
+
+# ---------------------------------------------------------------------------
+# Constructive artifact verification hook (strict separation preserved)
+#
+# Mid-loop calculators and synthesized artifacts NEVER bypass this layer.
+# They remain untrusted candidates until AstGuard + SubprocessSandbox pass.
+# ---------------------------------------------------------------------------
+
+ALLOWED_PROVENANCE_ACTIONS = frozenset({"reused", "updated_in_place", "created"})
+
+
+def verify_evolution_provenance(record: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """Check that a compute/synthesis provenance record has all required fields."""
+    if not isinstance(record, dict):
+        return {"ok": False, "missing": ["engine", "artifact_id", "version", "action", "inputs", "outputs"], "invalid": []}
+    required = ("engine", "artifact_id", "version", "action", "inputs", "outputs")
+    missing = [key for key in required if key not in record]
+    invalid: List[str] = []
+    action = record.get("action")
+    if action is not None and str(action) not in ALLOWED_PROVENANCE_ACTIONS:
+        invalid.append(f"unsupported_action:{action}")
+    version = record.get("version")
+    if version is not None and not isinstance(version, (int, float)):
+        invalid.append("non_numeric_version")
+    return {"ok": not missing and not invalid, "missing": missing, "invalid": invalid}
+
+
+def verify_synthesized_artifact(
+    source: Optional[str] = None,
+    entrypoint: str = "compute",
+    cases: Optional[List[Any]] = None,
+    *,
+    path: Optional[Path | str] = None,
+    artifact: Optional[Any] = None,
+    artifact_id: Optional[str] = None,
+    evolver: Optional[Any] = None,
+    timeout_seconds: float = 2.5,
+    memory_limit_mb: float = 128.0,
+) -> Dict[str, Any]:
+    """Run AstGuard + SubprocessSandbox over a synthesized artifact.
+
+    This is the end-of-loop checking path for constructive artifacts.  It
+    never modifies the guard rules and always executes the candidate in the
+    sandboxed tier before returning ``ok``.
+    """
+    base = {
+        "verification_ran": False,
+        "backed_by_verify_py": True,
+        "entrypoint": entrypoint,
+    }
+    resolved_entrypoint = entrypoint
+    if source is None:
+        if path is not None:
+            source = Path(path).read_text(encoding="utf-8")
+        elif artifact is not None:
+            if isinstance(artifact, dict):
+                source_path = artifact.get("source_path") or artifact.get("path")
+                resolved_entrypoint = str(artifact.get("entrypoint") or entrypoint)
+            else:
+                source_path = str(artifact)
+            if source_path:
+                source = Path(str(source_path)).read_text(encoding="utf-8")
+        elif artifact_id is not None and evolver is not None:
+            entry = evolver.get_artifact(str(artifact_id))
+            if entry:
+                source = Path(str(entry.get("source_path"))).read_text(encoding="utf-8")
+                resolved_entrypoint = str(entry.get("entrypoint") or entrypoint)
+    if source is None:
+        return {**base, "ok": False, "status": "fail", "reason": "source_missing"}
+    violations = AstGuard.scan(source)
+    if violations:
+        return {
+            **base,
+            "ok": False,
+            "status": "fail",
+            "reason": "ast_guardrail_violation",
+            "ast_violations": violations,
+            "verification_ran": True,
+            "entrypoint": resolved_entrypoint,
+        }
+    sandbox = SubprocessSandbox(
+        timeout_seconds=timeout_seconds,
+        memory_limit_mb=memory_limit_mb,
+    )
+    try:
+        result = sandbox.run(
+            source=source,
+            entrypoint=resolved_entrypoint,
+            cases=list(cases or []),
+        )
+    except Exception as exc:  # noqa: BLE001
+        return {
+            **base,
+            "ok": False,
+            "status": "fail",
+            "reason": "sandbox_error",
+            "error": f"{type(exc).__name__}: {exc}",
+            "verification_ran": True,
+            "entrypoint": resolved_entrypoint,
+        }
+    case_results = result.get("results") or []
+    all_cases_ok = all(bool(item.get("ok", True)) for item in case_results if isinstance(item, dict))
+    ok = bool(result.get("ok")) and all_cases_ok
+    return {
+        **base,
+        "ok": ok,
+        "status": "pass" if ok else "fail",
+        "reason": "verified" if ok else str(result.get("reason_code") or "verification_failed"),
+        "ast_violations": [],
+        "sandbox": result,
+        "verification_ran": True,
+        "entrypoint": resolved_entrypoint,
+    }
+
+
+verify_compute_artifact = verify_synthesized_artifact
+verify_artifact = verify_synthesized_artifact
 
 
 # ---------------------------------------------------------------------------

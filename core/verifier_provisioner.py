@@ -730,12 +730,36 @@ class VerifierProvisioner:
     # Command execution
     # ------------------------------------------------------------------
 
-    def _run_subprocess(self, cmd: Sequence[str], *, timeout: float, cwd: Optional[Path] = None, env: Optional[Dict[str, str]] = None) -> subprocess.CompletedProcess:
-        full_env = os.environ.copy()
-        if env:
-            full_env.update(env)
+    @staticmethod
+    def _sanitized_env(extra: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+        try:
+            from engines.compute.base import sanitize_env  # type: ignore[import]
+
+            full_env = sanitize_env(os.environ)
+        except Exception:
+            full_env = {}
+            for key, value in os.environ.items():
+                upper = str(key).upper()
+                if any(tok in upper for tok in ("KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "AUTH", "COOKIE", "SESSION", "PRIVATE")):
+                    continue
+                full_env[str(key)] = str(value)
+        if extra:
+            try:
+                from engines.compute.base import sanitize_env as _sanitize_extra  # type: ignore[import]
+
+                full_env.update(_sanitize_extra(extra))
+            except Exception:
+                for key, value in extra.items():
+                    upper = str(key).upper()
+                    if any(tok in upper for tok in ("KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "AUTH", "COOKIE", "SESSION", "PRIVATE")):
+                        continue
+                    full_env[str(key)] = str(value)
         full_env.setdefault("PYTHONNOUSERSITE", "1")
         full_env.setdefault("PIP_DISABLE_PIP_VERSION_CHECK", "1")
+        return full_env
+
+    def _run_subprocess(self, cmd: Sequence[str], *, timeout: float, cwd: Optional[Path] = None, env: Optional[Dict[str, str]] = None) -> subprocess.CompletedProcess:
+        full_env = self._sanitized_env(env)
         return subprocess.run(
             list(cmd),
             cwd=str(cwd) if cwd is not None else None,
@@ -805,9 +829,13 @@ class VerifierProvisioner:
                 details["uninstall"] = {"returncode": result.returncode, "stdout": result.stdout, "stderr": result.stderr}
             except subprocess.TimeoutExpired as exc:
                 details["uninstall"] = {"returncode": 124, "error": str(exc)}
-        # Best-effort cache cleanup.
+        # Best-effort cache cleanup (sanitized environment, no secrets).
         try:
-            subprocess.run([str(python), "-m", "pip", "cache", "purge"], capture_output=True, text=True, timeout=60, check=False)
+            self._run_subprocess(
+                [str(python), "-m", "pip", "cache", "purge"],
+                timeout=60,
+                env={"VIRTUAL_ENV": str(python.parent.parent)},
+            )
             details["cache_cleaned"] = True
         except Exception:
             details["cache_cleaned"] = False
@@ -1118,6 +1146,189 @@ class VerifierProvisioner:
 
     def handle_skipped_unavailable(self, oracle_name: str, **kwargs: Any) -> Dict[str, Any]:
         return self.provision(oracle_name, **kwargs)
+
+    # ------------------------------------------------------------------
+    # Dependency routing for compute engines
+    # ------------------------------------------------------------------
+
+    def find_dependency(self, dependency: str) -> Optional[Dict[str, Any]]:
+        """Find the manifest entry for a package/toolchain or oracle name."""
+        target = _norm_text(dependency)
+        if not target:
+            return None
+        aliases = {
+            "z3": "z3-solver",
+            "z3py": "z3-solver",
+            "z3_solver": "z3-solver",
+            "sympy": "sympy",
+            "numpy": "numpy",
+            "scipy": "scipy",
+            "ortools": "ortools",
+            "or-tools": "ortools",
+        }
+        canonical = aliases.get(target, target)
+        for entry in self.entries():
+            names = {
+                _norm_text(entry.get("oracle_name")),
+                _norm_text(entry.get("package_or_toolchain")),
+            }
+            if target in names or canonical in names:
+                return dict(entry)
+        return None
+
+    def route_dependency(
+        self,
+        dependency: str,
+        *,
+        source: str = "compute",
+        dry_run: Optional[bool] = None,
+        attempt: bool = False,
+        reason: str = "missing_compute_dependency",
+        **kwargs: Any,
+    ) -> Dict[str, Any]:
+        """Route a missing package dependency to the allowlist or approval queue.
+
+        ``auto_python`` entries are queued for the isolated venv installer.
+        ``gated_system`` and unlisted dependencies are escalated to
+        ``emergency_inbox/`` for explicit approval and are never executed here.
+        """
+        if dry_run is None:
+            dry_run = self.dry_run
+        else:
+            dry_run = bool(dry_run)
+        entry = self.find_dependency(dependency)
+        if entry is None:
+            path = self.escalate_to_inbox(
+                str(dependency),
+                entry=None,
+                reason="unlisted_dependency",
+                requested_by=source,
+            )
+            payload = {
+                "ok": False,
+                "dependency": str(dependency),
+                "oracle_name": str(dependency),
+                "tier": GATED_SYSTEM_TIER,
+                "queue": GATED_SYSTEM_TIER,
+                "status": "escalated",
+                "escalated": True,
+                "allowed": False,
+                "action": "escalated_to_inbox",
+                "reason": "unlisted_dependency",
+                "path": path,
+                "source": source,
+                "dry_run": dry_run,
+            }
+            self._log_event(
+                "provisioning_routed",
+                {
+                    "dependency": str(dependency),
+                    "oracle_name": str(dependency),
+                    "tier": GATED_SYSTEM_TIER,
+                    "queue": GATED_SYSTEM_TIER,
+                    "action": "escalated_to_inbox",
+                    "reason": "unlisted_dependency",
+                    "path": path,
+                    "source": source,
+                    "dry_run": dry_run,
+                    "exit_status": "escalated",
+                },
+            )
+            return payload
+
+        oracle_name = str(entry.get("oracle_name"))
+        tier = _norm_text(entry.get("tier"))
+        if tier == AUTO_PYTHON_TIER:
+            payload: Dict[str, Any] = {
+                "ok": True,
+                "dependency": str(dependency),
+                "oracle_name": oracle_name,
+                "tier": AUTO_PYTHON_TIER,
+                "queue": AUTO_PYTHON_TIER,
+                "status": "queued",
+                "queued": True,
+                "allowed": True,
+                "action": "queued_auto_python",
+                "pinned_version": entry.get("pinned_version"),
+                "package_or_toolchain": entry.get("package_or_toolchain"),
+                "source": source,
+                "dry_run": dry_run,
+            }
+            if attempt:
+                provision_result = self.provision(
+                    oracle_name,
+                    reason=reason,
+                    force=True,
+                    dry_run=dry_run,
+                    **kwargs,
+                )
+                payload["provision"] = provision_result
+                payload["status"] = provision_result.get("status")
+                payload["action"] = "provision_attempted"
+                payload["ok"] = bool(provision_result.get("ok", provision_result.get("status") == "available"))
+            self._log_event(
+                "provisioning_routed",
+                {
+                    "dependency": str(dependency),
+                    "oracle_name": oracle_name,
+                    "tier": AUTO_PYTHON_TIER,
+                    "queue": AUTO_PYTHON_TIER,
+                    "action": payload["action"],
+                    "pinned_version": entry.get("pinned_version"),
+                    "source": source,
+                    "dry_run": dry_run,
+                    "exit_status": "queued" if not attempt else payload.get("status"),
+                    "reason": reason,
+                },
+            )
+            return payload
+
+        path = self.escalate_to_inbox(
+            oracle_name,
+            entry=entry,
+            reason=reason or "gated_system_dependency",
+            requested_by=source,
+        )
+        payload = {
+            "ok": False,
+            "dependency": str(dependency),
+            "oracle_name": oracle_name,
+            "tier": GATED_SYSTEM_TIER,
+            "queue": GATED_SYSTEM_TIER,
+            "status": "escalated",
+            "escalated": True,
+            "allowed": False,
+            "action": "escalated_to_inbox",
+            "reason": reason or "gated_system_dependency",
+            "pinned_version": entry.get("pinned_version"),
+            "estimated_disk_mb": entry.get("estimated_disk_mb"),
+            "path": path,
+            "source": source,
+            "dry_run": dry_run,
+        }
+        self._log_event(
+            "provisioning_routed",
+            {
+                "dependency": str(dependency),
+                "oracle_name": oracle_name,
+                "tier": GATED_SYSTEM_TIER,
+                "queue": GATED_SYSTEM_TIER,
+                "action": "escalated_to_inbox",
+                "reason": reason or "gated_system_dependency",
+                "path": path,
+                "source": source,
+                "dry_run": dry_run,
+                "exit_status": "escalated",
+            },
+        )
+        return payload
+
+    route_missing_dependency = route_dependency
+    handle_missing_dependency = route_dependency
+
+    def log_event(self, record_type: str, payload: Mapping[str, Any]) -> None:
+        """Append an arbitrary provisioning/synthesis event to telemetry."""
+        self._log_event(record_type, payload)
 
     def maintenance(
         self,

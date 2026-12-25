@@ -340,6 +340,163 @@ class WishEngine:
             self.fence_ledger = FenceLedger(repo_root=self.repo_root, dry_run=False)
         except Exception:
             self.fence_ledger = None
+        self.compute_registry = None
+        self.artifact_evolver = None
+        try:
+            from engines.compute import ComputeRegistry  # type: ignore[import]
+            from engines.synthesis.artifact_evolver import ArtifactEvolver  # type: ignore[import]
+
+            compute_root = Path(self.repo_root) if self.repo_root is not None else Path.cwd()
+            self.artifact_evolver = ArtifactEvolver(
+                repo_root=compute_root,
+                telemetry_path=compute_root / "cycle_telemetry.jsonl",
+            )
+            self.compute_registry = ComputeRegistry(
+                repo_root=compute_root,
+                evolver=self.artifact_evolver,
+                fence_ledger=self.fence_ledger,
+                telemetry_path=compute_root / "cycle_telemetry.jsonl",
+            )
+        except Exception:
+            self.compute_registry = None
+            self.artifact_evolver = None
+
+    # ---- Constructive compute (mid-loop calculators & synthesis) ----
+
+    _COMPUTE_PAYLOAD_KEYS = (
+        "expression", "expr", "formula", "equations", "constraints", "smtlib", "smt2",
+        "variables", "objective", "A_ub", "b_ub", "A_eq", "b_eq", "bounds", "values",
+        "data", "matrix", "transitions", "states", "initial", "initial_state",
+        "operation", "op", "preconditions", "postconditions", "requirements",
+        "assertions", "family", "compute_family", "engine", "preferred_engine",
+        "domain", "goal_signature", "invariant_contract", "invariants", "artifact_kind",
+        "synthesis_kind", "timeout_s", "inputs", "defaults", "parameters", "source",
+        "code", "entrypoint", "prove", "goal", "task",
+    )
+    _COMPUTE_PAYLOAD_TRIGGERS = (
+        "expression", "expr", "formula", "equations", "constraints", "smtlib", "smt2",
+        "objective", "A_ub", "b_ub", "A_eq", "b_eq", "values", "data", "matrix",
+        "transitions", "states", "initial", "initial_state", "operation", "op",
+        "preconditions", "postconditions", "requirements", "assertions", "family",
+        "compute_family", "engine", "preferred_engine", "artifact_kind", "synthesis_kind",
+        "prove",
+    )
+
+    def compute(
+        self,
+        spec_or_prompt: Mapping[str, Any] | str,
+        *,
+        timeout_s: float = 15.0,
+        allow_synthesis: bool = True,
+        context: Optional[Mapping[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Run one mid-loop compute or synthesis request with full provenance."""
+        if isinstance(spec_or_prompt, Mapping):
+            spec = dict(spec_or_prompt)
+        else:
+            spec = {"task": str(spec_or_prompt), "goal_signature": str(spec_or_prompt)}
+        if self.compute_registry is None:
+            return {
+                "ok": False,
+                "status": "skipped_unavailable",
+                "reason": "compute_registry_unavailable",
+                "engine": None,
+                "artifact_id": None,
+                "version": None,
+                "action": None,
+                "inputs": spec,
+                "outputs": {},
+                "provenance": {
+                    "engine": None,
+                    "artifact_id": None,
+                    "version": None,
+                    "action": "reused",
+                    "inputs": spec,
+                    "outputs": {},
+                },
+            }
+        synth_marker = bool(
+            spec.get("synthesis_request")
+            or spec.get("artifact_kind")
+            or spec.get("synthesis_kind")
+            or str(spec.get("_mode") or "") == "synthesize"
+        )
+        if synth_marker and self.artifact_evolver is not None:
+            kind = str(spec.get("artifact_kind") or spec.get("synthesis_kind") or "calculator")
+            evolution = self.artifact_evolver.evolve(
+                domain=spec.get("domain") or "wish",
+                goal_signature=spec.get("goal_signature") or spec.get("goal") or spec.get("task") or "",
+                invariant_contract=spec.get("invariant_contract", spec.get("invariants", [])),
+                kind=kind,
+                spec=spec,
+                parameters=spec.get("parameters") if isinstance(spec.get("parameters"), Mapping) else None,
+                seed=int(spec.get("seed", 0) or 0),
+            )
+            provenance = {
+                "engine": "artifact_evolver",
+                "artifact_id": evolution.get("artifact_id"),
+                "version": evolution.get("version"),
+                "action": evolution.get("action") if evolution.get("ok") else "blocked",
+                "inputs": spec,
+                "outputs": evolution.get("outputs") or {},
+            }
+            return {
+                "ok": bool(evolution.get("ok")),
+                "status": "success" if evolution.get("ok") else evolution.get("status", "fail"),
+                "engine": "artifact_evolver",
+                "family": evolution.get("family"),
+                "artifact_id": evolution.get("artifact_id"),
+                "version": evolution.get("version"),
+                "action": evolution.get("action"),
+                "inputs": spec,
+                "outputs": evolution.get("outputs") or {},
+                "provenance": provenance,
+                "evolution": evolution,
+            }
+        result = self.compute_registry.execute(
+            spec,
+            timeout_s=timeout_s,
+            allow_synthesis=allow_synthesis,
+            evolver=self.artifact_evolver,
+            context=context,
+        )
+        provenance = dict(result.get("provenance") or {})
+        provenance.setdefault("engine", result.get("engine"))
+        provenance.setdefault("artifact_id", result.get("artifact_id"))
+        provenance.setdefault("version", result.get("version"))
+        provenance.setdefault("action", result.get("action") or "reused")
+        provenance["inputs"] = provenance.get("inputs", spec)
+        provenance["outputs"] = provenance.get("outputs", dict(result.get("outputs") or {}))
+        payload = dict(result)
+        payload["provenance"] = provenance
+        return payload
+
+    request_compute = compute
+    mid_loop_compute = compute
+    compute_for_goal = compute
+
+    def synthesize_artifact(
+        self,
+        domain: Optional[str] = None,
+        goal_signature: Any = None,
+        invariant_contract: Any = None,
+        *,
+        kind: str = "calculator",
+        spec: Optional[Mapping[str, Any]] = None,
+        parameters: Optional[Mapping[str, Any]] = None,
+        seed: int = 0,
+    ) -> Dict[str, Any]:
+        if self.artifact_evolver is None:
+            return {"ok": False, "status": "skipped_unavailable", "reason": "artifact_evolver_unavailable"}
+        return self.artifact_evolver.evolve(
+            domain=domain or "wish",
+            goal_signature=goal_signature or "",
+            invariant_contract=invariant_contract or [],
+            kind=kind,
+            spec=dict(spec or {}),
+            parameters=parameters,
+            seed=seed,
+        )
 
     def check_fence_cache(self, signature_hash: str) -> bool:
         """Negative-cache probe against the fence ledger (if available)."""
@@ -656,6 +813,39 @@ class WishEngine:
             payload = task.get("payload", {})
             if not isinstance(payload, dict):
                 return {"ok": False, "error": "payload must be dict"}
+            compute_spec: Optional[Dict[str, Any]] = None
+            if isinstance(payload.get("compute_spec"), dict):
+                compute_spec = dict(payload["compute_spec"])
+                for key in self._COMPUTE_PAYLOAD_KEYS:
+                    if key in payload and key not in compute_spec:
+                        compute_spec[key] = payload[key]
+            elif any(payload.get(key) is not None for key in self._COMPUTE_PAYLOAD_TRIGGERS):
+                compute_spec = {
+                    key: payload[key]
+                    for key in self._COMPUTE_PAYLOAD_KEYS
+                    if key in payload and payload.get(key) is not None
+                }
+                if payload.get("prompt") and "task" not in compute_spec and "goal_signature" not in compute_spec:
+                    compute_spec["task"] = payload.get("prompt")
+                    compute_spec["goal_signature"] = payload.get("prompt")
+            if payload.get("synthesis_request") or payload.get("artifact_spec"):
+                compute_spec = dict(compute_spec or {})
+                if isinstance(payload.get("artifact_spec"), dict):
+                    compute_spec.update(payload["artifact_spec"])
+                compute_spec["synthesis_request"] = True
+            if compute_spec is not None:
+                result = self.compute(compute_spec)
+                output = dict(result.get("outputs") or {})
+                if "result" in result and result.get("result") is not None:
+                    output["result"] = result.get("result")
+                return {
+                    "ok": bool(result.get("ok")),
+                    "status": result.get("status"),
+                    "output": output,
+                    "value": result.get("value"),
+                    "provenance": result.get("provenance"),
+                    "task_id": task.get("id"),
+                }
             # Validate prompt syntax if present
             prompt = payload.get("prompt", "")
             try:

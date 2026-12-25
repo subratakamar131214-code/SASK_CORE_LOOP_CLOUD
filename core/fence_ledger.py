@@ -187,6 +187,8 @@ class FenceLedger:
         reopen_triggers: Optional[Sequence[str]] = None,
         parent_wish_id: str = "",
         linked_proxy_ids: Optional[Sequence[str]] = None,
+        outcome_kind: str = "",
+        metadata: Optional[Mapping[str, Any]] = None,
     ) -> FenceEntry:
         """Append a fence entry and return the populated ``FenceEntry``.
 
@@ -219,6 +221,10 @@ class FenceLedger:
             "parent_wish_id": parent_wish_id,
             "linked_proxy_ids": linked_proxy_ids if linked_proxy_ids is not None else [],
         }
+        if outcome_kind:
+            entry_dict["outcome_kind"] = str(outcome_kind)
+        if metadata:
+            entry_dict["metadata"] = dict(metadata)
 
         entry = FenceEntry(entry_dict)
 
@@ -231,6 +237,143 @@ class FenceLedger:
             self._cache_add(signature_hash)
 
         return entry
+
+    # ------------------------------------------------------------------
+    # 1b. Route compute outcomes (unsat / timeout / unknown) into the fence
+    # ------------------------------------------------------------------
+
+    def record_compute_outcome(
+        self,
+        result: Mapping[str, Any],
+        *,
+        source_module: str = "engines/compute",
+        parent_wish_id: str = "",
+        domain: str = "",
+        signature_hash: Optional[str] = None,
+        spec: Optional[Mapping[str, Any]] = None,
+    ) -> Optional[FenceEntry]:
+        """Record a non-success compute outcome as a constraint or watch entry.
+
+        ``unsat`` becomes a locked constraint, ``timeout`` becomes a negative
+        cache (``watch``), and ``unknown`` becomes a dormant ``watch`` trigger.
+        """
+        status = str(result.get("status") or "").strip().lower()
+        verdict = str(result.get("verdict") or "").strip().lower()
+        outcome = status if status in ("unsat", "timeout", "unknown") else (
+            verdict if verdict in ("unsat", "timeout", "unknown") else ""
+        )
+        if not outcome:
+            return None
+        engine = str(result.get("engine") or "compute")
+        family = str(result.get("family") or "")
+        if signature_hash is None:
+            material = {
+                "engine": engine,
+                "family": family,
+                "outcome": outcome,
+                "domain": domain,
+                "spec": dict(spec or result.get("inputs") or {}),
+                "reason": result.get("reason"),
+            }
+            signature_hash = hashlib.sha256(
+                json.dumps(material, sort_keys=True, default=str).encode("utf-8")
+            ).hexdigest()
+
+        if outcome == "unsat":
+            fence_status = "locked"
+            outcome_kind = "constraint"
+            blocking_principle = f"unsat constraint from {engine}"
+            value_tier = "medium"
+            reopen_triggers: List[str] = [
+                "new_oracle_or_micro_engine",
+                "model_upgrade",
+                "human_assumption_relaxation",
+            ]
+        elif outcome == "timeout":
+            fence_status = "watch"
+            outcome_kind = "negative_cache"
+            blocking_principle = f"timeout from {engine}"
+            value_tier = "low"
+            reopen_triggers = [
+                "timeout_retry",
+                "new_oracle_or_micro_engine",
+                "model_upgrade",
+                "corroborated_telemetry_shift",
+                "human_assumption_relaxation",
+            ]
+        else:
+            fence_status = "watch"
+            outcome_kind = "watch"
+            blocking_principle = f"unknown outcome from {engine}"
+            value_tier = "low"
+            reopen_triggers = [
+                "new_oracle_or_micro_engine",
+                "model_upgrade",
+                "corroborated_telemetry_shift",
+                "human_assumption_relaxation",
+            ]
+
+        metadata = {
+            "compute_outcome": outcome,
+            "compute_status": status,
+            "compute_verdict": verdict,
+            "engine": engine,
+            "family": family,
+            "domain": domain,
+            "reason": result.get("reason"),
+            "outcome_kind": outcome_kind,
+        }
+        entry = self.record_boundary(
+            blocking_principle=blocking_principle,
+            signature_hash=signature_hash,
+            source_module=source_module,
+            status=fence_status,
+            value_tier=value_tier,
+            reopen_triggers=reopen_triggers,
+            parent_wish_id=parent_wish_id,
+            linked_proxy_ids=[],
+            outcome_kind=outcome_kind,
+            metadata=metadata,
+        )
+        try:
+            telemetry_path = self.repo_root / "cycle_telemetry.jsonl"
+            telemetry_path.parent.mkdir(parents=True, exist_ok=True)
+            event = {
+                "record_type": "compute_outcome_fenced",
+                "fence_id": entry["fence_id"],
+                "signature_hash": signature_hash,
+                "outcome": outcome,
+                "outcome_kind": outcome_kind,
+                "fence_status": fence_status,
+                "engine": engine,
+                "family": family,
+                "domain": domain,
+                "source_module": source_module,
+                "ts": _utc_now(),
+            }
+            with telemetry_path.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(event, default=str) + "\n")
+        except Exception:
+            pass
+        return entry
+
+    def route_compute_outcome(self, result: Mapping[str, Any], **kwargs: Any) -> Optional[FenceEntry]:
+        return self.record_compute_outcome(result, **kwargs)
+
+    def record_unsat(self, result: Mapping[str, Any], **kwargs: Any) -> Optional[FenceEntry]:
+        payload = dict(result)
+        payload["status"] = "unsat"
+        return self.record_compute_outcome(payload, **kwargs)
+
+    def record_timeout(self, result: Mapping[str, Any], **kwargs: Any) -> Optional[FenceEntry]:
+        payload = dict(result)
+        payload["status"] = "timeout"
+        return self.record_compute_outcome(payload, **kwargs)
+
+    def record_unknown(self, result: Mapping[str, Any], **kwargs: Any) -> Optional[FenceEntry]:
+        payload = dict(result)
+        payload["status"] = "unknown"
+        return self.record_compute_outcome(payload, **kwargs)
 
     # ------------------------------------------------------------------
     # 2. Negative‑cache lookup – guard against re‑deriving dead‑end framings
@@ -723,6 +866,28 @@ def route_to_emergency_inbox(
     """Route a high‑value borderline block to emergency_inbox/."""
     ledger = FenceLedger(repo_root=repo_root)
     return ledger.route_to_emergency_inbox(entry, reason=reason)
+
+
+def record_compute_outcome(
+    result: Mapping[str, Any],
+    *,
+    repo_root: Optional[Path | str] = None,
+    source_module: str = "engines/compute",
+    parent_wish_id: str = "",
+    domain: str = "",
+    signature_hash: Optional[str] = None,
+    spec: Optional[Mapping[str, Any]] = None,
+) -> Optional[FenceEntry]:
+    """Module-level helper to route unsat/timeout/unknown compute outcomes."""
+    ledger = FenceLedger(repo_root=repo_root)
+    return ledger.record_compute_outcome(
+        result,
+        source_module=source_module,
+        parent_wish_id=parent_wish_id,
+        domain=domain,
+        signature_hash=signature_hash,
+        spec=spec,
+    )
 
 
 # ---------------------------------------------------------------------------

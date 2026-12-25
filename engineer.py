@@ -200,6 +200,30 @@ class EngineeringEngine:
         except Exception:
             self.verifier_provisioner = None
             self.silent_fallbacks.append("verifier_provisioner_unavailable")
+        self.compute_registry = None
+        self.artifact_evolver = None
+        try:
+            from engines.compute import ComputeRegistry  # type: ignore[import]
+            from engines.synthesis.artifact_evolver import ArtifactEvolver  # type: ignore[import]
+
+            self.artifact_evolver = ArtifactEvolver(
+                repo_root=self.repo_root,
+                dry_run=self.dry_run,
+                telemetry_path=self.repo_root / "cycle_telemetry.jsonl",
+                provisioner=self.verifier_provisioner,
+            )
+            self.compute_registry = ComputeRegistry(
+                repo_root=self.repo_root,
+                evolver=self.artifact_evolver,
+                provisioner=self.verifier_provisioner,
+                fence_ledger=self.fence_ledger,
+                telemetry_path=self.repo_root / "cycle_telemetry.jsonl",
+                dry_run=self.dry_run,
+            )
+        except Exception:
+            self.compute_registry = None
+            self.artifact_evolver = None
+            self.silent_fallbacks.append("compute_layer_unavailable")
 
     # ------------------------------------------------------------------
     # State / lock / telemetry helpers
@@ -932,6 +956,202 @@ class EngineeringEngine:
         }
 
     # ------------------------------------------------------------------
+    # Mid-loop constructive compute & on-demand artifact evolution
+    # ------------------------------------------------------------------
+
+    _COMPUTE_KEYS = (
+        "expression", "expr", "formula", "equations", "constraints", "smtlib", "smt2",
+        "variables", "objective", "A_ub", "b_ub", "A_eq", "b_eq", "bounds", "values",
+        "data", "matrix", "transitions", "states", "initial", "initial_state",
+        "operation", "op", "preconditions", "postconditions", "requirements",
+        "assertions", "family", "compute_family", "engine", "preferred_engine",
+        "domain", "goal_signature", "invariant_contract", "invariants", "artifact_kind",
+        "synthesis_kind", "timeout_s", "inputs", "defaults", "parameters", "source",
+        "code", "entrypoint", "prove", "goal", "task",
+    )
+
+    _COMPUTE_TRIGGER_KEYS = (
+        "expression", "expr", "formula", "equations", "constraints", "smtlib", "smt2",
+        "objective", "A_ub", "b_ub", "A_eq", "b_eq", "values", "data", "matrix",
+        "transitions", "states", "initial", "initial_state", "operation", "op",
+        "preconditions", "postconditions", "requirements", "assertions", "family",
+        "compute_family", "engine", "preferred_engine", "artifact_kind", "synthesis_kind",
+        "prove",
+    )
+
+    def _item_compute_spec(self, item: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
+        spec: Optional[Dict[str, Any]] = None
+        synthesize = False
+        for key in ("compute_spec", "compute", "artifact_spec"):
+            value = item.get(key)
+            if isinstance(value, Mapping):
+                spec = dict(value)
+                if key == "artifact_spec":
+                    synthesize = True
+                break
+        if spec is None:
+            is_compute_kind = str(item.get("kind") or "") in ("compute", "compute_request", "synthesis_request")
+            flagged = bool(
+                item.get("requires_compute") or item.get("synthesis_request") or item.get("artifact_spec")
+            )
+            triggered = flagged or is_compute_kind or any(
+                item.get(key) is not None for key in self._COMPUTE_TRIGGER_KEYS
+            )
+            if not triggered:
+                return None
+            spec = {
+                key: item[key]
+                for key in self._COMPUTE_KEYS
+                if key in item and item.get(key) is not None
+            }
+        else:
+            for key in self._COMPUTE_KEYS:
+                if key in item and item.get(key) is not None and key not in spec:
+                    spec[key] = item[key]
+        if item.get("synthesis_request") or item.get("artifact_spec"):
+            synthesize = True
+        if synthesize:
+            spec["_mode"] = "synthesize"
+        return spec
+
+    def synthesize_artifact(
+        self,
+        domain: Optional[str] = None,
+        goal_signature: Any = None,
+        invariant_contract: Any = None,
+        *,
+        kind: str = "calculator",
+        spec: Optional[Mapping[str, Any]] = None,
+        parameters: Optional[Mapping[str, Any]] = None,
+        seed: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Expose update-first artifact synthesis for the engineer loop."""
+        if self.artifact_evolver is None:
+            return {"ok": False, "status": "skipped_unavailable", "reason": "artifact_evolver_unavailable"}
+        return self.artifact_evolver.evolve(
+            domain=domain or "engineering",
+            goal_signature=goal_signature or "",
+            invariant_contract=invariant_contract or [],
+            kind=kind,
+            spec=dict(spec or {}),
+            parameters=parameters,
+            seed=self.seed if seed is None else int(seed),
+        )
+
+    def _run_mid_loop_compute(self, item: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
+        spec = self._item_compute_spec(item)
+        if spec is None:
+            return None
+        mode = str(spec.pop("_mode", "") or "")
+        seed = int(spec.get("seed", self.seed) or 0)
+        spec.setdefault("seed", self.seed)
+        prompt = str(item.get("prompt") or item.get("concept") or spec.get("goal") or spec.get("task") or "")
+        meta = item.get("metadata") if isinstance(item.get("metadata"), Mapping) else {}
+        spec.setdefault("domain", spec.get("domain") or meta.get("domain") or "engineering")
+        spec.setdefault("goal_signature", spec.get("goal") or spec.get("task") or prompt or str(item.get("id") or ""))
+        spec.setdefault(
+            "invariant_contract",
+            spec.get("invariants") or item.get("invariants") or item.get("invariant_contract") or [],
+        )
+        synthesize = (
+            mode == "synthesize"
+            or bool(item.get("synthesis_request") or item.get("artifact_spec"))
+            or "artifact_kind" in spec
+            or "synthesis_kind" in spec
+        )
+        if synthesize and self.artifact_evolver is not None:
+            kind = str(spec.get("artifact_kind") or spec.get("synthesis_kind") or "calculator")
+            evolution = self.artifact_evolver.evolve(
+                domain=spec.get("domain"),
+                goal_signature=spec.get("goal_signature"),
+                invariant_contract=spec.get("invariant_contract"),
+                kind=kind,
+                spec=spec,
+                parameters=spec.get("parameters") if isinstance(spec.get("parameters"), Mapping) else None,
+                seed=seed,
+            )
+            execution: Optional[Dict[str, Any]] = None
+            if evolution.get("ok") and evolution.get("artifact_id") and not self.dry_run:
+                inputs = spec.get("inputs") if isinstance(spec.get("inputs"), Mapping) else {}
+                execution = self.artifact_evolver.execute(evolution["artifact_id"], dict(inputs))
+            provenance = {
+                "engine": "artifact_evolver",
+                "artifact_id": evolution.get("artifact_id"),
+                "version": evolution.get("version"),
+                "action": evolution.get("action") if evolution.get("ok") else "blocked",
+                "family": evolution.get("family"),
+                "kind": kind,
+                "domain": evolution.get("domain"),
+                "goal_signature": evolution.get("goal_signature"),
+                "inputs": spec,
+                "outputs": {
+                    "evolution": evolution.get("outputs"),
+                    "execution": execution,
+                },
+            }
+            return {
+                "ok": bool(evolution.get("ok")),
+                "status": "success" if evolution.get("ok") else evolution.get("status", "fail"),
+                "engine": "artifact_evolver",
+                "family": evolution.get("family"),
+                "artifact_id": evolution.get("artifact_id"),
+                "version": evolution.get("version"),
+                "action": evolution.get("action"),
+                "provenance": provenance,
+                "outputs": provenance["outputs"],
+                "fenced": False,
+                "fence_id": None,
+                "evolution": evolution,
+            }
+        if self.compute_registry is None:
+            return None
+        result = self.compute_registry.execute(
+            spec,
+            timeout_s=min(float(self.time_budget_seconds), 15.0),
+            allow_synthesis=True,
+            evolver=self.artifact_evolver,
+        )
+        provenance = dict(result.get("provenance") or {})
+        provenance.setdefault("engine", result.get("engine"))
+        provenance.setdefault("artifact_id", result.get("artifact_id"))
+        provenance.setdefault("version", result.get("version"))
+        provenance.setdefault("action", result.get("action") or "reused")
+        provenance["inputs"] = provenance.get("inputs", spec)
+        provenance["outputs"] = provenance.get("outputs", dict(result.get("outputs") or {}))
+        fence_id = result.get("fence_id")
+        if (
+            not result.get("fenced")
+            and str(result.get("status") or "").lower() in ("unsat", "timeout", "unknown")
+            and getattr(self, "fence_ledger", None) is not None
+        ):
+            try:
+                entry = self.fence_ledger.record_compute_outcome(
+                    result,
+                    source_module="engineer.py",
+                    parent_wish_id=str(item.get("id") or ""),
+                    spec=spec,
+                )
+                if entry is not None:
+                    fence_id = entry.get("fence_id")
+                    result["fenced"] = True
+            except Exception:
+                self.silent_fallbacks.append("compute_fence_record_failed")
+        return {
+            "ok": bool(result.get("ok")),
+            "status": result.get("status"),
+            "engine": provenance.get("engine"),
+            "family": result.get("family"),
+            "artifact_id": result.get("artifact_id"),
+            "version": result.get("version"),
+            "action": result.get("action"),
+            "provenance": provenance,
+            "outputs": dict(result.get("outputs") or {}),
+            "value": result.get("value"),
+            "fenced": bool(result.get("fenced") or fence_id),
+            "fence_id": fence_id,
+        }
+
+    # ------------------------------------------------------------------
     # Main run
     # ------------------------------------------------------------------
 
@@ -981,6 +1201,17 @@ class EngineeringEngine:
         metrics["variants_deduplicated"] = 0
         metrics["novelty_reject_count"] = 0
         metrics["variants_promoted"] = 0
+        for _extra in (
+            "compute_invocations",
+            "compute_succeeded",
+            "compute_skipped_unavailable",
+            "compute_fenced",
+            "artifacts_reused",
+            "artifacts_updated_in_place",
+            "artifacts_created",
+        ):
+            metrics[_extra] = 0
+        compute_events: List[Dict[str, Any]] = []
 
         # 1. Wish funnel expansion (stage 1 specs, dedup gate) via wish_engine.
         try:
@@ -1052,6 +1283,39 @@ class EngineeringEngine:
                 continue
 
             metrics["engineer_attempted"] += 1
+            compute_result: Optional[Dict[str, Any]] = None
+            try:
+                compute_result = self._run_mid_loop_compute(item_with_triage)
+            except Exception:
+                self.silent_fallbacks.append("mid_loop_compute_failed")
+            if compute_result is not None:
+                metrics["compute_invocations"] += 1
+                provenance = compute_result.get("provenance") or {}
+                if compute_result.get("ok"):
+                    metrics["compute_succeeded"] += 1
+                if str(compute_result.get("status") or "") == "skipped_unavailable":
+                    metrics["compute_skipped_unavailable"] += 1
+                if compute_result.get("fenced"):
+                    metrics["compute_fenced"] += 1
+                if provenance.get("artifact_id"):
+                    action = str(provenance.get("action") or "")
+                    if action == "reused":
+                        metrics["artifacts_reused"] += 1
+                    elif action == "updated_in_place":
+                        metrics["artifacts_updated_in_place"] += 1
+                    elif action == "created":
+                        metrics["artifacts_created"] += 1
+                compute_events.append(
+                    {
+                        "id": item.get("id"),
+                        "status": compute_result.get("status"),
+                        "engine": provenance.get("engine"),
+                        "artifact_id": provenance.get("artifact_id"),
+                        "version": provenance.get("version"),
+                        "action": provenance.get("action"),
+                        "fenced": bool(compute_result.get("fenced")),
+                    }
+                )
             sim_probe = self._run_sim_probe(item, index)
             skill_hits = self.skill_indexer.retrieve(str(item.get("prompt") or ""), limit=3)
             if skill_hits:
@@ -1121,7 +1385,11 @@ class EngineeringEngine:
                 "skill_hit_count": len(skill_hits),
                 "variance": variance,
                 "tamper_blocked": tamper["blocked"],
+                "compute": compute_result,
+                "compute_provenance": (compute_result or {}).get("provenance"),
             }
+            if compute_result is not None:
+                record_entry["provenance"] = compute_result.get("provenance")
             record_entry["diff_critique"] = self._diff_critique(item, record_entry)
             processed.append(record_entry)
 
@@ -1247,6 +1515,7 @@ class EngineeringEngine:
             "metrics": metrics,
             "items": processed,
             "recycled_seeds": recycled_seeds,
+            "compute_events": compute_events,
             "provenance": self._provenance(items),
             "generated_at": _utc_now(),
         }
