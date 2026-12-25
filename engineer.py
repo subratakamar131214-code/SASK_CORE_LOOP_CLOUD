@@ -224,6 +224,21 @@ class EngineeringEngine:
             self.compute_registry = None
             self.artifact_evolver = None
             self.silent_fallbacks.append("compute_layer_unavailable")
+        self.security_registry = None
+        try:
+            from engines.security import SecurityRegistry  # type: ignore[import]
+
+            self.security_registry = SecurityRegistry(
+                repo_root=self.repo_root,
+                provisioner=self.verifier_provisioner,
+                fence_ledger=self.fence_ledger,
+                telemetry_path=self.repo_root / "cycle_telemetry.jsonl",
+                dry_run=self.dry_run,
+                telemetry=bool(telemetry),
+            )
+        except Exception:
+            self.security_registry = None
+            self.silent_fallbacks.append("security_layer_unavailable")
 
     # ------------------------------------------------------------------
     # State / lock / telemetry helpers
@@ -1152,6 +1167,59 @@ class EngineeringEngine:
         }
 
     # ------------------------------------------------------------------
+    # Gated self-hardening security pass
+    # ------------------------------------------------------------------
+
+    def _item_security_spec(self, item: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
+        trigger = None
+        for key in ("security_scope", "security_scan", "hardening_request", "self_hardening"):
+            if item.get(key) is not None and item.get(key) is not False:
+                trigger = item.get(key)
+                break
+        if trigger is None:
+            return None
+        if isinstance(trigger, Mapping):
+            scope = dict(trigger)
+        elif isinstance(trigger, (list, tuple)):
+            scope = {"targets": [str(t) for t in trigger]}
+        elif isinstance(trigger, str) and trigger.lower() not in ("true", "1", "yes"):
+            scope = {"targets": [trigger]}
+        else:
+            scope = {}
+        if not scope.get("targets"):
+            scope["targets"] = [str(self.repo_root)]
+        allowed = item.get("allowed_targets") or item.get("security_allowed_targets")
+        if allowed is not None and not scope.get("allowed_targets"):
+            scope["allowed_targets"] = allowed if isinstance(allowed, (list, tuple)) else [allowed]
+        return scope
+
+    def run_security_pass(self, scope: Any, **kwargs: Any) -> Dict[str, Any]:
+        """Run the gated Attack -> Triage -> Patch -> Verify self-hardening pass."""
+        if self.security_registry is None:
+            return {"ok": False, "status": "skipped_unavailable", "reason": "security_registry_unavailable"}
+        verify_func = kwargs.pop("verify_func", None)
+        if verify_func is None:
+            try:
+                from verify import verify_security_patch  # type: ignore[import]
+
+                verify_func = verify_security_patch
+            except Exception:
+                verify_func = None
+        try:
+            result = self.security_registry.hardening_pass(
+                scope,
+                verify_func=verify_func,
+                parent_wish_id=str(kwargs.pop("parent_wish_id", "") or ""),
+                **kwargs,
+            )
+        except Exception as exc:  # noqa: BLE001
+            self.silent_fallbacks.append("security_pass_failed")
+            return {"ok": False, "status": "fail", "reason": "security_pass_exception", "error": f"{type(exc).__name__}: {exc}"}
+        return dict(result)
+
+    self_hardening_pass = run_security_pass
+
+    # ------------------------------------------------------------------
     # Main run
     # ------------------------------------------------------------------
 
@@ -1209,9 +1277,14 @@ class EngineeringEngine:
             "artifacts_reused",
             "artifacts_updated_in_place",
             "artifacts_created",
+            "security_passes",
+            "security_findings",
+            "security_patches",
+            "security_fenced",
         ):
             metrics[_extra] = 0
         compute_events: List[Dict[str, Any]] = []
+        security_events: List[Dict[str, Any]] = []
 
         # 1. Wish funnel expansion (stage 1 specs, dedup gate) via wish_engine.
         try:
@@ -1316,6 +1389,30 @@ class EngineeringEngine:
                         "fenced": bool(compute_result.get("fenced")),
                     }
                 )
+            security_result: Optional[Dict[str, Any]] = None
+            security_scope = self._item_security_spec(item_with_triage)
+            if security_scope is not None:
+                try:
+                    security_result = self.run_security_pass(
+                        security_scope, parent_wish_id=str(item.get("id") or "")
+                    )
+                except Exception:
+                    self.silent_fallbacks.append("security_pass_failed")
+                if security_result is not None:
+                    metrics["security_passes"] += 1
+                    metrics["security_findings"] += len(security_result.get("findings") or [])
+                    metrics["security_patches"] += len(security_result.get("verified_patches") or [])
+                    metrics["security_fenced"] += len(security_result.get("fenced") or [])
+                    security_events.append(
+                        {
+                            "id": item.get("id"),
+                            "status": security_result.get("status"),
+                            "ok": bool(security_result.get("ok")),
+                            "finding_count": len(security_result.get("findings") or []),
+                            "verified_patch_count": len(security_result.get("verified_patches") or []),
+                            "fenced_count": len(security_result.get("fenced") or []),
+                        }
+                    )
             sim_probe = self._run_sim_probe(item, index)
             skill_hits = self.skill_indexer.retrieve(str(item.get("prompt") or ""), limit=3)
             if skill_hits:
@@ -1387,6 +1484,8 @@ class EngineeringEngine:
                 "tamper_blocked": tamper["blocked"],
                 "compute": compute_result,
                 "compute_provenance": (compute_result or {}).get("provenance"),
+                "security": security_result,
+                "security_provenance": (security_result or {}).get("provenance"),
             }
             if compute_result is not None:
                 record_entry["provenance"] = compute_result.get("provenance")
@@ -1516,6 +1615,7 @@ class EngineeringEngine:
             "items": processed,
             "recycled_seeds": recycled_seeds,
             "compute_events": compute_events,
+            "security_events": security_events,
             "provenance": self._provenance(items),
             "generated_at": _utc_now(),
         }

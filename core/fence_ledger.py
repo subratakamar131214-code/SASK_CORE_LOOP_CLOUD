@@ -376,6 +376,145 @@ class FenceLedger:
         return self.record_compute_outcome(payload, **kwargs)
 
     # ------------------------------------------------------------------
+    # 1c. Route unpatched / non-reproducible security findings
+    # ------------------------------------------------------------------
+
+    def record_security_outcome(
+        self,
+        finding: Mapping[str, Any],
+        *,
+        source_module: str = "engines/security",
+        parent_wish_id: str = "",
+        signature_hash: Optional[str] = None,
+        metadata: Optional[Mapping[str, Any]] = None,
+    ) -> Optional[FenceEntry]:
+        """Record an unpatched or non-reproducible security finding.
+
+        Non-reproducible findings become negative caches; unpatched findings
+        become dormant ``watch`` triggers with reopen conditions for rescans
+        and retests.
+        """
+        if not isinstance(finding, Mapping):
+            return None
+        try:
+            from engines.security.base import redact_secrets  # type: ignore[import]
+
+            safe = redact_secrets(dict(finding))
+        except Exception:
+            safe = {
+                "finding_id": finding.get("finding_id"),
+                "adapter": finding.get("adapter"),
+                "severity": finding.get("severity"),
+                "status": finding.get("status"),
+            }
+        adapter = str(safe.get("adapter") or "security")
+        finding_id = str(safe.get("finding_id") or "")
+        reproducible = safe.get("reproducible")
+        non_reproducible = reproducible is False
+        if not finding_id:
+            finding_id = hashlib.sha256(
+                json.dumps(
+                    {
+                        "title": safe.get("title"),
+                        "target": safe.get("target"),
+                        "location": safe.get("location"),
+                        "adapter": adapter,
+                    },
+                    sort_keys=True,
+                    default=str,
+                ).encode("utf-8")
+            ).hexdigest()[:16]
+        if signature_hash is None:
+            material = {
+                "kind": "security_finding",
+                "finding_id": finding_id,
+                "adapter": adapter,
+                "target": safe.get("target"),
+                "location": safe.get("location"),
+                "unpatched": bool(safe.get("status") not in ("patched", "verified", "fixed")),
+            }
+            signature_hash = hashlib.sha256(
+                json.dumps(material, sort_keys=True, default=str).encode("utf-8")
+            ).hexdigest()
+
+        if non_reproducible:
+            outcome_kind = "negative_cache"
+            fence_status = "watch"
+            blocking_principle = f"non-reproducible security finding from {adapter}"
+            reopen_triggers: List[str] = [
+                "reproduced_finding",
+                "new_evidence",
+                "rescan",
+                "retest",
+                "new_oracle_or_micro_engine",
+                "model_upgrade",
+            ]
+            value_tier = "low"
+        else:
+            outcome_kind = "watch"
+            fence_status = "watch"
+            blocking_principle = f"unpatched security finding from {adapter}"
+            reopen_triggers = [
+                "patched",
+                "rescan",
+                "retest",
+                "new_oracle_or_micro_engine",
+                "model_upgrade",
+                "corroborated_telemetry_shift",
+            ]
+            value_tier = str(safe.get("severity") or "low")
+            if value_tier not in ("low", "medium", "high"):
+                value_tier = "high" if str(safe.get("severity")) in ("critical", "high") else "low"
+
+        entry_metadata: Dict[str, Any] = {
+            "security_finding": True,
+            "finding_id": finding_id,
+            "adapter": adapter,
+            "severity": safe.get("severity"),
+            "reachability": safe.get("reachability"),
+            "reproducible": reproducible,
+            "finding_status": safe.get("status"),
+            "outcome_kind": outcome_kind,
+        }
+        if metadata:
+            entry_metadata.update(dict(metadata))
+        entry = self.record_boundary(
+            blocking_principle=blocking_principle,
+            signature_hash=signature_hash,
+            source_module=source_module,
+            status=fence_status,
+            value_tier=value_tier,
+            reopen_triggers=reopen_triggers,
+            parent_wish_id=parent_wish_id,
+            linked_proxy_ids=[],
+            outcome_kind=outcome_kind,
+            metadata=entry_metadata,
+        )
+        try:
+            telemetry_path = self.repo_root / "cycle_telemetry.jsonl"
+            telemetry_path.parent.mkdir(parents=True, exist_ok=True)
+            event = {
+                "record_type": "security_finding_fenced",
+                "fence_id": entry["fence_id"],
+                "signature_hash": signature_hash,
+                "finding_id": finding_id,
+                "adapter": adapter,
+                "severity": safe.get("severity"),
+                "reproducible": reproducible,
+                "outcome_kind": outcome_kind,
+                "fence_status": fence_status,
+                "source_module": source_module,
+                "ts": _utc_now(),
+            }
+            with telemetry_path.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(event, default=str) + "\n")
+        except Exception:
+            pass
+        return entry
+
+    record_finding = record_security_outcome
+
+    # ------------------------------------------------------------------
     # 2. Negative‑cache lookup – guard against re‑deriving dead‑end framings
     # ------------------------------------------------------------------
 

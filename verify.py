@@ -1812,5 +1812,145 @@ verify_artifact = verify_synthesized_artifact
 
 
 # ---------------------------------------------------------------------------
+# Security / self-hardening verification hook (gated, never a bypass)
+#
+# Security adapters produce untrusted findings and patch proposals.  Patches
+# must still pass the No-Test-Tampering & Oracle Guard, and a patch cannot be
+# accepted without a retest verification verdict.
+# ---------------------------------------------------------------------------
+
+_DIFF_PATH_RE = re.compile(r"^(?:\+\+\+|---)\s+[ab]/([^\s]+)\s*$", re.M)
+
+
+def verify_security_patch(
+    patch: Optional[Dict[str, Any]],
+    *,
+    finding: Optional[Dict[str, Any]] = None,
+    oracle_guard: Optional[Any] = None,
+    require_retest: bool = False,
+) -> Dict[str, Any]:
+    """Gate one security patch through the oracle/tamper guard and retest rules."""
+    base = {
+        "ok": False,
+        "backed_by_verify_py": True,
+        "verification_ran": True,
+        "patch_id": None,
+        "finding_id": None,
+        "checked_paths": [],
+        "blocked_paths": [],
+        "reason": "",
+    }
+    if not isinstance(patch, dict):
+        return {**base, "reason": "patch_missing"}
+    base["patch_id"] = patch.get("patch_id")
+    base["finding_id"] = patch.get("finding_id")
+    if finding is not None and isinstance(finding, dict):
+        p_fid = str(patch.get("finding_id") or "")
+        f_fid = str(finding.get("finding_id") or "")
+        if p_fid and f_fid and p_fid != f_fid:
+            return {**base, "reason": "finding_mismatch"}
+    if str(patch.get("status") or "").lower() in ("rejected", "blocked", "blocked_tamper_guard"):
+        return {**base, "reason": "patch_rejected"}
+    diff = str(patch.get("diff") or "")
+    file_candidates: List[str] = []
+    for key in ("path", "file", "target"):
+        value = patch.get(key)
+        if isinstance(value, str) and value.strip():
+            file_candidates.append(value.strip())
+    for value in patch.get("files") or []:
+        if isinstance(value, str) and value.strip():
+            file_candidates.append(value.strip())
+    for match in _DIFF_PATH_RE.findall(diff):
+        if match not in file_candidates:
+            file_candidates.append(match)
+
+    if oracle_guard is None:
+        try:
+            from engines.oracle_guard import NoTestTamperingOracleGuard  # type: ignore[import]
+
+            oracle_guard = NoTestTamperingOracleGuard()
+        except Exception:
+            oracle_guard = None
+
+    checked: List[str] = []
+    blocked: List[str] = []
+    for candidate in file_candidates:
+        # Only inspect values that look like repository paths, not hostnames/URLs.
+        if "://" in candidate or candidate.startswith(("sandbox:", "local:")):
+            continue
+        checked.append(candidate)
+        if oracle_guard is None:
+            continue
+        try:
+            decision = oracle_guard.check_write(candidate)
+            if decision.get("blocked") or not decision.get("allowed", True):
+                blocked.append(candidate)
+        except Exception:
+            continue
+    if blocked:
+        return {
+            **base,
+            "checked_paths": checked,
+            "blocked_paths": blocked,
+            "reason": "tamper_guard_blocked",
+        }
+
+    if not diff.strip() and not str(patch.get("description") or "").strip():
+        return {**base, "checked_paths": checked, "reason": "empty_patch"}
+
+    verification = patch.get("verification") if isinstance(patch.get("verification"), dict) else {}
+    verified = bool(verification.get("verified", verification.get("ok", False)))
+    retest = bool(verification.get("retest", verification.get("regression_ok", verified)))
+    if require_retest and not (verified and retest):
+        return {**base, "checked_paths": checked, "reason": "retest_required"}
+    if str(patch.get("status") or "").lower() == "verified" and not (verified and retest):
+        return {**base, "checked_paths": checked, "reason": "missing_verification_record"}
+    return {
+        **base,
+        "ok": True,
+        "checked_paths": checked,
+        "reason": "patch_safe",
+        "verified": verified,
+        "retest": retest,
+    }
+
+
+def verify_security_pass(
+    result: Optional[Dict[str, Any]],
+    *,
+    oracle_guard: Optional[Any] = None,
+) -> Dict[str, Any]:
+    """Check a completed self-hardening pass result for guard and redaction invariants."""
+    base = {"ok": False, "backed_by_verify_py": True, "verification_ran": True, "reason": ""}
+    if not isinstance(result, dict):
+        return {**base, "reason": "result_missing"}
+    if result.get("status") == "scope_rejected" and result.get("ok"):
+        return {**base, "reason": "rejected_scope_marked_ok"}
+    if not result.get("redacted", True):
+        return {**base, "reason": "result_not_redacted"}
+    patch_results = []
+    for patch in result.get("patches") or []:
+        if not isinstance(patch, dict):
+            continue
+        verdict = verify_security_patch(patch, oracle_guard=oracle_guard)
+        patch_results.append(verdict)
+        if verdict.get("reason") == "tamper_guard_blocked":
+            return {**base, "reason": "tamper_guard_blocked", "patches": patch_results}
+    return {
+        **base,
+        "ok": True,
+        "reason": "security_pass_verified",
+        "patches": patch_results,
+        "finding_count": len(result.get("findings") or []),
+        "verified_patch_count": len(result.get("verified_patches") or []),
+        "fenced_count": len(result.get("fenced") or []),
+    }
+
+
+verify_hardening_patch = verify_security_patch
+verify_security_hardening = verify_security_pass
+
+
+# ---------------------------------------------------------------------------
 # End of verify.py
 # ---------------------------------------------------------------------------

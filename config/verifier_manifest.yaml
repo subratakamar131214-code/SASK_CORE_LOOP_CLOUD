@@ -79,3 +79,42 @@ entries:
     safety_buffer_mb: 256
     cooldown_seconds: 3600
     requires_approval: true
+  - oracle_name: decepticon
+    tier: gated_system
+    package_or_toolchain: decepticon
+    pinned_version: 1.0.0
+    min_free_disk_mb: 1024
+    health_check_cmd: decepticon --version
+    trust_status: pinned_oracle
+    install_cmd: python -m pip install --no-cache-dir decepticon==1.0.0
+    estimated_disk_mb: 512
+    timeout_seconds: 900
+    safety_buffer_mb: 256
+    cooldown_seconds: 3600
+    requires_approval: true
+  - oracle_name: shannon
+    tier: gated_system
+    package_or_toolchain: shannon
+    pinned_version: 1.0.0
+    min_free_disk_mb: 512
+    health_check_cmd: shannon --version
+    trust_status: pinned_oracle
+    install_cmd: python -m pip install --no-cache-dir shannon==1.0.0
+    estimated_disk_mb: 256
+    timeout_seconds: 900
+    safety_buffer_mb: 256
+    cooldown_seconds: 3600
+    requires_approval: true
+  - oracle_name: strix
+    tier: gated_system
+    package_or_toolchain: strix
+    pinned_version: 1.0.0
+    min_free_disk_mb: 512
+    health_check_cmd: strix --version
+    trust_status: pinned_oracle
+    install_cmd: python -m pip install --no-cache-dir strix==1.0.0
+    estimated_disk_mb: 256
+    timeout_seconds: 900
+    safety_buffer_mb: 256
+    cooldown_seconds: 3600
+    requires_approval: true
