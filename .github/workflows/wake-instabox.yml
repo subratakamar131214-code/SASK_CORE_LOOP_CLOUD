@@ -1,0 +1,137 @@
+name: SASK Relay Watchdog — InstaBox Wake & Cooldown Recovery
+
+on:
+  schedule:
+    # Every 30 minutes at offset minutes to avoid GitHub's top-of-hour delay.
+    - cron: "13,43 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: sask-relay-watchdog
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  watchdog:
+    name: Watchdog — lease expiry, InstaBox wake, cooldown fallback
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      # Native InstaBox CLI/API auth is used. Legacy static SSH secrets
+      # (INSTABOX_HOST, INSTABOX_PORT, INSTABOX_SSH_KEY) are not required.
+      INSTABOX_API_KEY: ${{ secrets.INSTABOX_API_KEY }}
+      INSTABOX_MACHINE: ${{ vars.INSTABOX_MACHINE || 'sask-core-loop' }}
+    steps:
+      - name: Check out v2.0-autonomy code and relay state
+        uses: actions/checkout@v4
+        with:
+          ref: v2.0-autonomy
+          fetch-depth: 0
+          persist-credentials: true
+
+      - name: Set up Python runtime
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Decide baton holder (probe InstaBox, catch 409 cooldown)
+        id: decide
+        run: |
+          python scripts/relay_watchdog.py \
+            --state state/relay_state.json \
+            --machine "$INSTABOX_MACHINE" \
+            --commit "$(git rev-parse HEAD)"
+
+      - name: Commit baton decision
+        if: steps.decide.outputs.action != 'noop'
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -- state/relay_state.json
+          if git diff --cached --quiet; then
+            echo "No relay state change to commit."
+            exit 0
+          fi
+          git commit -m "relay(watchdog): baton decision (${{ steps.decide.outputs.action }}) [skip ci]"
+          for attempt in 1 2 3; do
+            if git pull --rebase --autostash origin v2.0-autonomy && git push origin HEAD:v2.0-autonomy; then
+              echo "Pushed baton decision (attempt $attempt)."
+              exit 0
+            fi
+            git rebase --abort >/dev/null 2>&1 || true
+            sleep 5
+          done
+          echo "Baton decision push failed; next watchdog run will retry." >&2
+          exit 0
+
+      - name: Start InstaBox Turn B shift
+        if: steps.decide.outputs.action == 'run_instabox'
+        env:
+          INSTABOX_API_KEY: ${{ secrets.INSTABOX_API_KEY }}
+          INSTABOX_MACHINE: ${{ vars.INSTABOX_MACHINE || 'sask-core-loop' }}
+        run: |
+          set -uo pipefail
+          commit_push_state() {
+            git config user.name "github-actions[bot]"
+            git config user.email "github-actions[bot]@users.noreply.github.com"
+            git add -- state/relay_state.json
+            if git diff --cached --quiet; then return 0; fi
+            git commit -m "$1" >/dev/null 2>&1 || return 0
+            git pull --rebase --autostash origin v2.0-autonomy >/dev/null 2>&1 || { git rebase --abort >/dev/null 2>&1 || true; return 0; }
+            git push origin HEAD:v2.0-autonomy >/dev/null 2>&1 || echo "State push failed; watchdog will retry."
+          }
+          dispatch_github() {
+            GH_TOKEN="${{ secrets.GITHUB_TOKEN }}" gh workflow run relay-github.yml --ref main --repo "${{ github.repository }}" >/dev/null 2>&1 \
+              && echo "Dispatched GitHub Actions shift." \
+              || echo "Workflow dispatch not permitted; next schedule or watchdog will pick up the baton."
+          }
+          fallback_to_github() {
+            local output="$1"
+            local label="$2"
+            local sha retry
+            sha="$(git rev-parse HEAD)"
+            if printf '%s' "$output" | grep -qi "machine_cooldown"; then
+              retry="$(printf '%s' "$output" | grep -oE '"retryAfterSeconds"[[:space:]]*:[[:space:]]*[0-9]+' | grep -oE '[0-9]+$' | head -n1 || true)"
+              retry="${retry:-900}"
+              python core/relay_state.py cooldown --reason "machine_cooldown" --retry-after-seconds "$retry" --commit "$sha" >/dev/null
+              echo "$label: InstaBox 409 machine_cooldown; cooldown=${retry}s recorded, baton handed to GitHub Actions."
+            else
+              python core/relay_state.py handoff --to github_actions --reason "$label" --commit "$sha" >/dev/null
+              echo "$label: InstaBox unavailable; baton handed to GitHub Actions."
+            fi
+            commit_push_state "relay(watchdog): handoff after $label [skip ci]"
+            dispatch_github
+          }
+
+          if [ -z "${INSTABOX_API_KEY:-}" ]; then
+            fallback_to_github "not_configured" "instabox_not_configured"
+            exit 0
+          fi
+
+          WAKE_OUT="$(npx --yes instabox@latest wake "$INSTABOX_MACHINE" 2>&1)"
+          WAKE_RC=$?
+          if [ "$WAKE_RC" -ne 0 ]; then
+            fallback_to_github "$WAKE_OUT" "instabox_wake_failed"
+            exit 0
+          fi
+
+          EXEC_OUT="$(npx --yes instabox@latest exec --background "$INSTABOX_MACHINE" \
+            --cwd /data/SASK_CORE_LOOP_CLOUD -- \
+            bash -lc 'SASK_RELAY_ENABLED=1 bash deploy/instabox/run_session.sh' 2>&1)"
+          EXEC_RC=$?
+          if [ "$EXEC_RC" -ne 0 ]; then
+            fallback_to_github "$EXEC_OUT" "instabox_exec_failed"
+            exit 0
+          fi
+          echo "InstaBox Turn B started (background job)."
+
+      - name: Dispatch GitHub Actions shift
+        if: steps.decide.outputs.action == 'dispatch_github'
+        run: |
+          GH_TOKEN="${{ secrets.GITHUB_TOKEN }}" gh workflow run relay-github.yml --ref main --repo "${{ github.repository }}" \
+            && echo "Dispatched GitHub Actions shift." \
+            || echo "Workflow dispatch not permitted; next schedule will pick up the baton."
