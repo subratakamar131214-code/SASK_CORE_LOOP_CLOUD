@@ -129,6 +129,10 @@ if [ "${SASK_RELAY_ENABLED:-0}" = "1" ] || [[ "$REPO_ROOT" == /data/SASK_CORE_LO
     GH_REPO="$(printf '%s' "$REMOTE_URL" | sed -E 's#.*github\.com[:/]([^/]+/[^/]+?)(\.git)?$#\1#')"
     if [[ "$GH_REPO" == */* ]]; then
       DISPATCH_TOKEN="${GH_DISPATCH_TOKEN:-${GH_TOKEN:-${GITHUB_TOKEN:-}}}"
+      TOKEN_FILE="${SASK_GH_TOKEN_FILE:-$HOME/.config/sask/github_token}"
+      if [ -z "$DISPATCH_TOKEN" ] && [ -r "$TOKEN_FILE" ]; then
+        DISPATCH_TOKEN="$(cat "$TOKEN_FILE")"
+      fi
       if [ -n "$DISPATCH_TOKEN" ]; then
         if GH_TOKEN="$DISPATCH_TOKEN" gh workflow run relay-github.yml --ref main --repo "$GH_REPO" >/dev/null 2>&1; then
           echo "Dispatched Turn A workflow relay-github.yml on main."
