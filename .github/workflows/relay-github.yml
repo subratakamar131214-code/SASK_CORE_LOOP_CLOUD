@@ -62,7 +62,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           for rel in cycle_telemetry.jsonl state/fence_ledger.jsonl fence_ledger.jsonl state/relay_state.json; do
-            if [ -e "$rel" ]; then git add -- "$rel"; fi
+            if [ -e "$rel" ]; then git add -f -- "$rel"; fi
           done
           if git diff --cached --quiet; then
             echo "No relay state changes to commit."
@@ -91,7 +91,7 @@ jobs:
             git config user.name "github-actions[bot]"
             git config user.email "github-actions[bot]@users.noreply.github.com"
             for rel in cycle_telemetry.jsonl state/fence_ledger.jsonl fence_ledger.jsonl state/relay_state.json; do
-              if [ -e "$rel" ]; then git add -- "$rel"; fi
+              if [ -e "$rel" ]; then git add -f -- "$rel"; fi
             done
             if git diff --cached --quiet; then return 0; fi
             git commit -m "$1" >/dev/null 2>&1 || return 0
