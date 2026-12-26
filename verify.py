@@ -1812,6 +1812,67 @@ verify_artifact = verify_synthesized_artifact
 
 
 # ---------------------------------------------------------------------------
+# Stage 1 of the build protocol: The Impossible Toy (minimal proof first)
+#
+# Before the engineer synthesizes a full module, it emits a tiny,
+# self-contained toy script (<= 50 lines). This gate runs AstGuard plus the
+# SubprocessSandbox in seconds. If the toy fails, the idea is abandoned before
+# compute is wasted on a full implementation.
+# ---------------------------------------------------------------------------
+
+MINIMAL_TOY_MAX_LINES = 50
+
+
+def verify_minimal_toy(
+    source: Optional[str] = None,
+    entrypoint: str = "compute",
+    cases: Optional[List[Any]] = None,
+    *,
+    max_lines: int = MINIMAL_TOY_MAX_LINES,
+    timeout_seconds: float = 2.0,
+    memory_limit_mb: float = 64.0,
+) -> Dict[str, Any]:
+    """Verify a minimal toy script quickly with the same gate as artifacts."""
+    text = str(source or "")
+    line_count = len(text.splitlines())
+    base: Dict[str, Any] = {
+        "verification_ran": False,
+        "backed_by_verify_py": True,
+        "stage": "impossible_toy",
+        "line_count": line_count,
+        "max_lines": int(max_lines),
+        "entrypoint": entrypoint,
+    }
+    if not text.strip():
+        return {**base, "ok": False, "status": "fail", "reason": "toy_source_missing"}
+    if line_count > int(max_lines):
+        return {
+            **base,
+            "ok": False,
+            "status": "fail",
+            "reason": "toy_too_large",
+            "verification_ran": True,
+        }
+    verdict = verify_synthesized_artifact(
+        text,
+        entrypoint,
+        list(cases) if cases is not None else [[]],
+        timeout_seconds=timeout_seconds,
+        memory_limit_mb=memory_limit_mb,
+    )
+    return {
+        **base,
+        "ok": bool(verdict.get("ok")),
+        "status": verdict.get("status", "pass" if verdict.get("ok") else "fail"),
+        "reason": verdict.get("reason"),
+        "ast_violations": verdict.get("ast_violations", []),
+        "sandbox": verdict.get("sandbox"),
+        "verification_ran": bool(verdict.get("verification_ran")),
+        "toy_verified": bool(verdict.get("ok")),
+    }
+
+
+# ---------------------------------------------------------------------------
 # Security / self-hardening verification hook (gated, never a bypass)
 #
 # Security adapters produce untrusted findings and patch proposals.  Patches

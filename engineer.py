@@ -28,6 +28,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence
 
+try:
+    from core import build_protocol as _build_protocol  # type: ignore[import]
+except Exception:  # pragma: no cover - defensive import fallback
+    _build_protocol = None
+
 ENGINEER_VERSION = "1.0"
 DEFAULT_BATCH_BUDGET = 8
 DEFAULT_TIME_BUDGET_SECONDS = 30.0
@@ -150,6 +155,10 @@ class EngineeringEngine:
         self.secondary_critique = bool(secondary_critique)
         self.state_dir = self.repo_root / "sask_v2" / "state"
         self.lock_path = self.state_dir / "engineer.lock"
+        # Four-stage build protocol counters (reset per cycle).
+        self._protocol_toy_attempted = 0
+        self._protocol_toy_passed = 0
+        self._protocol_toy_failed = 0
 
         # Lazy-imported deterministic collaborators (kept inside the repo).
         from engines import (  # type: ignore[import]
@@ -329,6 +338,8 @@ class EngineeringEngine:
         for key in REQUIRED_METRIC_KEYS:
             record[key] = metrics.get(key)
         record["wall_hit_reasons"] = list(metrics.get("wall_hit_reasons") or [])
+        if isinstance(result.get("build_protocol"), Mapping):
+            record["build_protocol"] = dict(result["build_protocol"])
         try:
             ledger = self.repo_root / "cycle_telemetry.jsonl"
             ledger.parent.mkdir(parents=True, exist_ok=True)
@@ -1029,6 +1040,33 @@ class EngineeringEngine:
             spec["_mode"] = "synthesize"
         return spec
 
+    # ------------------------------------------------------------------
+    # Four-stage build protocol gates
+    # ------------------------------------------------------------------
+
+    def _reset_protocol_counters(self) -> None:
+        self._protocol_toy_attempted = 0
+        self._protocol_toy_passed = 0
+        self._protocol_toy_failed = 0
+
+    def _prove_minimal_toy(self, kind: str, spec: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
+        """Stage 1: emit and verify a minimal toy before any full build."""
+        if _build_protocol is None:
+            return {"ok": False, "status": "fail", "reason": "build_protocol_unavailable"}
+        verdict = _build_protocol.prove_toy_for_spec(kind=kind, spec=dict(spec or {}))
+        self._protocol_toy_attempted += 1
+        if verdict.get("ok"):
+            self._protocol_toy_passed += 1
+        else:
+            self._protocol_toy_failed += 1
+        return verdict
+
+    def _friction_signals(self, limit: int = 5) -> List[Dict[str, Any]]:
+        """Stage 3: read only real, logged friction from telemetry."""
+        if _build_protocol is None:
+            return []
+        return _build_protocol.collect_friction(self.repo_root / "cycle_telemetry.jsonl", limit=limit)
+
     def synthesize_artifact(
         self,
         domain: Optional[str] = None,
@@ -1043,6 +1081,23 @@ class EngineeringEngine:
         """Expose update-first artifact synthesis for the engineer loop."""
         if self.artifact_evolver is None:
             return {"ok": False, "status": "skipped_unavailable", "reason": "artifact_evolver_unavailable"}
+        friction = self._friction_signals(limit=1)
+        if _build_protocol is not None and not friction:
+            return {
+                "ok": False,
+                "status": "blocked_no_friction",
+                "reason": "no_logged_friction_in_telemetry",
+                "stage": "follow_the_friction",
+            }
+        toy = self._prove_minimal_toy(kind, spec)
+        if not toy.get("ok"):
+            return {
+                "ok": False,
+                "status": "toy_failed",
+                "reason": "toy_verification_failed",
+                "stage": "impossible_toy",
+                "toy": toy,
+            }
         return self.artifact_evolver.evolve(
             domain=domain or "engineering",
             goal_signature=goal_signature or "",
@@ -1075,7 +1130,22 @@ class EngineeringEngine:
             or "synthesis_kind" in spec
         )
         if synthesize and self.artifact_evolver is not None:
+            # Explicit work-item synthesis requests are still gated by the
+            # minimal-toy proof. Autonomous cycle evolution (see 3b below) is
+            # driven strictly by real friction logged in cycle_telemetry.jsonl.
             kind = str(spec.get("artifact_kind") or spec.get("synthesis_kind") or "calculator")
+            toy = self._prove_minimal_toy(kind, spec)
+            if not toy.get("ok"):
+                return {
+                    "ok": False,
+                    "status": "toy_failed",
+                    "engine": "build_protocol",
+                    "stage": "impossible_toy",
+                    "reason": "toy_verification_failed",
+                    "toy": toy,
+                    "fenced": False,
+                    "fence_id": None,
+                }
             evolution = self.artifact_evolver.evolve(
                 domain=spec.get("domain"),
                 goal_signature=spec.get("goal_signature"),
@@ -1234,6 +1304,7 @@ class EngineeringEngine:
 
     def _run_locked(self) -> Dict[str, Any]:
         started = time.monotonic()
+        self._reset_protocol_counters()
         # Refresh distiller from telemetry ledger (read-only).
         try:
             self.distiller.ingest_telemetry_path(self.repo_root / "cycle_telemetry.jsonl")
@@ -1285,6 +1356,7 @@ class EngineeringEngine:
             metrics[_extra] = 0
         compute_events: List[Dict[str, Any]] = []
         security_events: List[Dict[str, Any]] = []
+        friction_evolve: Optional[Dict[str, Any]] = None
 
         # 1. Wish funnel expansion (stage 1 specs, dedup gate) via wish_engine.
         try:
@@ -1492,6 +1564,29 @@ class EngineeringEngine:
             record_entry["diff_critique"] = self._diff_critique(item, record_entry)
             processed.append(record_entry)
 
+        # 3b. Stage 3: drive artifact evolution strictly from logged friction.
+        # Stage 2 gate: only expand secondary modules when the core relay
+        # skeleton (engineer -> verify -> relay_state -> telemetry) is intact.
+        friction = self._friction_signals(limit=5)
+        skeleton = (
+            _build_protocol.skeleton_check(self.repo_root)
+            if _build_protocol is not None
+            else {"ok": False, "problems": ["build_protocol_unavailable"]}
+        )
+        if (
+            _build_protocol is not None
+            and self.artifact_evolver is not None
+            and friction
+            and skeleton.get("ok")
+        ):
+            try:
+                friction_evolve = self.artifact_evolver.evolve_from_friction(
+                    seed=self.seed or self.cycle,
+                    limit=1,
+                )
+            except Exception:
+                self.silent_fallbacks.append("friction_evolution_failed")
+
         # 4. Value-first promotion gate: top scores promoted, rest archived.
         eligible = [p for p in processed if p.get("status") in ("succeeded", "wall_recorded")]
         eligible.sort(key=lambda p: (-float(p.get("value_score", 0.0)), str(p.get("id"))))
@@ -1604,6 +1699,39 @@ class EngineeringEngine:
                 self.replay.save()
             self._save_state()
 
+        if _build_protocol is not None:
+            build_protocol = _build_protocol.protocol_summary(
+                friction=friction,
+                skeleton=skeleton,
+                toy_attempted=self._protocol_toy_attempted,
+                toy_passed=self._protocol_toy_passed,
+                toy_failed=self._protocol_toy_failed,
+            )
+        else:
+            build_protocol = {
+                "protocol_version": None,
+                "stages": [],
+                "impossible_toy": {
+                    "attempted": self._protocol_toy_attempted,
+                    "passed": self._protocol_toy_passed,
+                    "failed": self._protocol_toy_failed,
+                },
+                "ugly_skeleton": dict(skeleton),
+                "follow_the_friction": {"signal_count": len(friction), "signals": list(friction)},
+                "ship_unready": {"ready": self._protocol_toy_failed == 0},
+            }
+        metrics["protocol_toy_attempted"] = self._protocol_toy_attempted
+        metrics["protocol_toy_passed"] = self._protocol_toy_passed
+        metrics["protocol_toy_failed"] = self._protocol_toy_failed
+        metrics["protocol_friction_signals"] = len(friction)
+        metrics["protocol_friction_evolutions"] = int(
+            bool(friction_evolve and friction_evolve.get("action") == "evolved_from_friction")
+        )
+        metrics["protocol_skeleton_ok"] = bool(skeleton.get("ok"))
+        metrics["protocol_ship_ready"] = bool(
+            (build_protocol.get("ship_unready") or {}).get("ready")
+        )
+
         result = {
             "ok": True,
             "engine": "engineer",
@@ -1616,6 +1744,8 @@ class EngineeringEngine:
             "recycled_seeds": recycled_seeds,
             "compute_events": compute_events,
             "security_events": security_events,
+            "friction_evolve": friction_evolve,
+            "build_protocol": build_protocol,
             "provenance": self._provenance(items),
             "generated_at": _utc_now(),
         }

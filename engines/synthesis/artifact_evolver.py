@@ -706,6 +706,133 @@ class ArtifactEvolver:
             return None
 
     # ------------------------------------------------------------------
+    # Stage 3: Follow the Friction (telemetry-driven evolution)
+    # ------------------------------------------------------------------
+
+    def friction_targets(self, limit: int = 5) -> List[Dict[str, Any]]:
+        """Return real, logged bottlenecks from ``cycle_telemetry.jsonl``."""
+        try:
+            from core import build_protocol  # type: ignore[import]
+
+            return build_protocol.collect_friction(self.telemetry_path, limit=limit)
+        except Exception:
+            return []
+
+    def evolve_from_friction(self, *, seed: int = 0, limit: int = 1) -> Dict[str, Any]:
+        """Drive evolution strictly from logged telemetry friction.
+
+        No speculative artifact is created when the ledger has no real
+        failure or bottleneck signal. Each target must first clear the
+        minimal-toy gate before a full artifact is synthesized.
+        """
+        targets = self.friction_targets(limit=max(1, int(limit)))
+        if not targets:
+            self._log_event(
+                "artifact_synthesis",
+                {
+                    "event": "artifact_evolution_skipped",
+                    "event_type": "artifact_skipped_no_friction",
+                    "status": "skipped_no_friction",
+                    "action": "skipped",
+                    "reason": "no_logged_friction",
+                    "dry_run": self.dry_run,
+                },
+            )
+            return {
+                "ok": True,
+                "status": "skipped_no_friction",
+                "action": "skipped",
+                "reason": "no_logged_friction",
+                "artifact_id": None,
+                "version": None,
+                "friction": [],
+                "targets": [],
+                "dry_run": self.dry_run,
+            }
+        try:
+            from core import build_protocol  # type: ignore[import]
+        except Exception:
+            return {
+                "ok": False,
+                "status": "skipped_unavailable",
+                "action": "skipped",
+                "reason": "build_protocol_unavailable",
+                "artifact_id": None,
+                "version": None,
+                "friction": targets,
+                "targets": [],
+                "dry_run": self.dry_run,
+            }
+        results: List[Dict[str, Any]] = []
+        for target in targets[: max(1, int(limit))]:
+            toy = build_protocol.prove_toy_for_spec(
+                kind="script",
+                spec={"expression": "x", "friction_signature": target["signature"]},
+            )
+            if not toy.get("ok"):
+                self._log_event(
+                    "artifact_synthesis",
+                    {
+                        "event": "artifact_evolution_blocked",
+                        "event_type": "artifact_toy_failed",
+                        "status": "fail",
+                        "action": "blocked",
+                        "reason": "toy_verification_failed",
+                        "friction_signature": target["signature"],
+                        "toy": toy,
+                        "dry_run": self.dry_run,
+                    },
+                )
+                results.append(
+                    {
+                        "ok": False,
+                        "status": "toy_failed",
+                        "action": "blocked",
+                        "reason": "toy_verification_failed",
+                        "friction_signature": target["signature"],
+                        "toy_ok": False,
+                        "artifact_id": None,
+                        "version": None,
+                    }
+                )
+                continue
+            evolution = self.evolve(
+                domain="friction_mitigation",
+                goal_signature=f"mitigate {target['reason']}",
+                invariant_contract=["result is not None"],
+                kind="script",
+                spec={
+                    "expression": "x",
+                    "friction_signature": target["signature"],
+                    "friction_reason": target["reason"],
+                },
+                seed=seed,
+            )
+            results.append(
+                {
+                    "ok": bool(evolution.get("ok")),
+                    "status": evolution.get("status"),
+                    "action": evolution.get("action"),
+                    "artifact_id": evolution.get("artifact_id"),
+                    "version": evolution.get("version"),
+                    "friction_signature": target["signature"],
+                    "toy_ok": True,
+                    "toy_line_count": toy.get("line_count"),
+                }
+            )
+        ok = all(item.get("ok") for item in results) if results else True
+        return {
+            "ok": ok,
+            "status": "success" if ok else "partial",
+            "action": "evolved_from_friction",
+            "friction": targets,
+            "targets": results,
+            "artifact_id": results[0].get("artifact_id") if results else None,
+            "version": results[0].get("version") if results else None,
+            "dry_run": self.dry_run,
+        }
+
+    # ------------------------------------------------------------------
     # Main evolution entrypoint
     # ------------------------------------------------------------------
 
