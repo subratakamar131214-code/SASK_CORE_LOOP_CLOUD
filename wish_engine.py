@@ -1246,6 +1246,7 @@ class WishEngine:
         cycle_budget: int = 24,
         dry_run: bool = False,
         include_synthetic: bool = True,
+        diversify: bool = True,
     ) -> Dict[str, Any]:
         """Run self-seed -> stage-1 variant specs -> dedup gate -> bounded append.
 
@@ -1286,10 +1287,28 @@ class WishEngine:
 
         for spec in accepted:
             spec["local_score"] = _local_score(spec)
-        ranked = sorted(
-            accepted,
-            key=lambda s: (-float(s.get("local_score", 0.0)), str(s.get("variant_id", ""))),
-        )
+        # Quality-diversity diversification before selecting candidates for
+        # expansion: one elite per behavioural niche first, then the rest.
+        diversity_stats: Dict[str, Any] = {}
+        if diversify:
+            try:
+                from engines.search.qd_search import diversify_candidates  # type: ignore[import]
+
+                diverse, diversity_stats = diversify_candidates(
+                    accepted,
+                    score_fn=_local_score,
+                )
+                ranked = diverse
+            except Exception:
+                ranked = sorted(
+                    accepted,
+                    key=lambda s: (-float(s.get("local_score", 0.0)), str(s.get("variant_id", ""))),
+                )
+        else:
+            ranked = sorted(
+                accepted,
+                key=lambda s: (-float(s.get("local_score", 0.0)), str(s.get("variant_id", ""))),
+            )
         budget = max(0, int(cycle_budget))
         promoted = ranked[:budget]
         archived = ranked[budget:]
@@ -1337,6 +1356,7 @@ class WishEngine:
             "novelty_reject_count": novelty_reject,
             "promoted": [{k: v for k, v in spec.items() if k != "base_prompt"} for spec in promoted],
             "archived_count": len(archived),
+            "diversity": diversity_stats,
             "appended_ids": appended_ids,
             "archived_ids": archived_ids,
             "generated_at": datetime.now(timezone.utc).isoformat(),

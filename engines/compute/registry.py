@@ -27,6 +27,7 @@ from .numeric_engine import NumericEngine
 from .constraint_engine import ConstraintEngine
 from .optimization_engine import OptimizationEngine
 from .formal_model_engine import FormalModelEngine
+from engines.synthesis.contracts import validate_spec
 
 __all__ = [
     "ComputeRegistry",
@@ -452,6 +453,39 @@ class ComputeRegistry:
             raw_spec = dict(spec or {})
         seed = stable_seed(raw_spec)
         raw_spec.setdefault("seed", seed)
+        # Pre-validate grammar/schema/ABI/types before any solver or verifier.
+        contract_report = validate_spec(raw_spec)
+        if not contract_report.get("ok", True):
+            rejected = ComputeResult(
+                ok=False,
+                engine="contract_prevalidator",
+                family=str(family or raw_spec.get("family") or ""),
+                status=STATUS_FAIL,
+                reason="contract_prevalidation_failed",
+                inputs=raw_spec,
+                outputs={"contract_violations": list(contract_report.get("violations") or [])},
+                seed=seed,
+                provenance={
+                    "engine": "contract_prevalidator",
+                    "family": str(family or raw_spec.get("family") or ""),
+                    "artifact_id": None,
+                    "version": None,
+                    "action": "rejected",
+                    "inputs": raw_spec,
+                    "outputs": {"contract_violations": list(contract_report.get("violations") or [])},
+                },
+            )
+            self._log_event(
+                "spec_pruned",
+                {
+                    "reason": "contract_prevalidation_failed",
+                    "violations": list(contract_report.get("violations") or []),
+                    "inputs": raw_spec,
+                    "deterministic": True,
+                    "dry_run": self.dry_run,
+                },
+            )
+            return rejected
         if context:
             raw_spec.setdefault("_context", dict(context))
         timeout_value = float(timeout_s)
