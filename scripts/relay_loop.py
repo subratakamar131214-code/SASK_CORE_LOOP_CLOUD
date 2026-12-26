@@ -78,6 +78,80 @@ def fence_path(repo_root: Path) -> Path:
     return repo_root / FENCE_CANDIDATES[0]
 
 
+RELAY_TRACKED_FILES = (
+    "cycle_telemetry.jsonl",
+    "state/fence_ledger.jsonl",
+    "fence_ledger.jsonl",
+    "state/relay_state.json",
+)
+
+
+def push_relay_state(
+    repo_root: Path,
+    branch: str = "v2.0-autonomy",
+    message: str = "relay: checkpoint [skip ci]",
+    *,
+    runner=subprocess.run,
+) -> Dict[str, Any]:
+    """Commit and push relay checkpoints without force-pushing.
+
+    Used as a heartbeat during a shift so the remote lease stays fresh and the
+    other runner cannot take over while this shift is alive.
+    """
+    root = Path(repo_root)
+    existing = [rel for rel in RELAY_TRACKED_FILES if (root / rel).exists()]
+    if not existing:
+        return {"ok": True, "pushed": False, "reason": "no_tracked_files"}
+
+    def git(args: List[str], timeout: float = 60.0):
+        return runner(
+            ["git", "-C", str(root), *args],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            env=rs.sanitize_env(),
+        )
+
+    try:
+        added = git(["add", "--", *existing])
+        if added.returncode != 0:
+            return {"ok": False, "pushed": False, "stage": "add", "stderr": rs.redact(added.stderr)}
+        diff = git(["diff", "--cached", "--quiet"])
+        if diff.returncode == 0:
+            return {"ok": True, "pushed": False, "reason": "no_changes"}
+        committed = git(
+            [
+                "-c",
+                "user.name=github-actions[bot]",
+                "-c",
+                "user.email=github-actions[bot]@users.noreply.github.com",
+                "commit",
+                "-m",
+                message,
+            ]
+        )
+        if committed.returncode != 0:
+            return {"ok": False, "pushed": False, "stage": "commit", "stderr": rs.redact(committed.stderr)}
+        last_stderr = ""
+        for attempt in (1, 2):
+            fetched = git(["fetch", "origin", branch])
+            if fetched.returncode == 0:
+                rebased = git(["-c", "rebase.autoStash=true", "rebase", f"origin/{branch}"])
+                if rebased.returncode == 0:
+                    pushed = git(["push", "origin", f"HEAD:{branch}"])
+                    if pushed.returncode == 0:
+                        return {"ok": True, "pushed": True, "attempt": attempt}
+                    last_stderr = rs.redact(pushed.stderr)
+                else:
+                    last_stderr = rs.redact(rebased.stderr)
+            else:
+                last_stderr = rs.redact(fetched.stderr)
+            git(["rebase", "--abort"])
+        return {"ok": False, "pushed": False, "stage": "push", "stderr": last_stderr}
+    except (OSError, subprocess.SubprocessError) as exc:
+        return {"ok": False, "pushed": False, "stage": "exception", "stderr": rs.redact(str(exc))}
+
+
 def write_outputs(pairs: Dict[str, Any]) -> None:
     out_file = os.environ.get("GITHUB_OUTPUT")
     if not out_file:
@@ -163,6 +237,10 @@ def run_shift(
     cycle_runner=run_engineer_cycle,
     clock=time.time,
     sleep_fn=time.sleep,
+    push_heartbeat: bool = False,
+    heartbeat_seconds: float = 300.0,
+    branch: str = "v2.0-autonomy",
+    push_fn=None,
 ) -> Dict[str, Any]:
     """Run one bounded shift and return a redacted summary."""
     target_state = Path(state_path) if state_path is not None else repo_root / rs.DEFAULT_STATE_RELATIVE
@@ -215,6 +293,32 @@ def run_shift(
     reason = "shift_cap_reached"
     telemetry_file = repo_root / TELEMETRY_NAME
     fence_file = fence_path(repo_root)
+    push_callback = push_fn or push_relay_state
+    last_heartbeat = started
+    heartbeat_pushes = 0
+
+    def _heartbeat(force: bool = False) -> None:
+        nonlocal last_heartbeat, heartbeat_pushes
+        if not push_heartbeat:
+            return
+        now = clock()
+        if not force and (now - last_heartbeat) < float(heartbeat_seconds):
+            return
+        outcome = push_callback(
+            repo_root,
+            branch,
+            f"relay({runner}): heartbeat checkpoint [skip ci]",
+        )
+        last_heartbeat = now
+        heartbeat_pushes += 1
+        if isinstance(outcome, dict) and outcome.get("ok") is False:
+            print(
+                "Relay heartbeat push failed; will retry: "
+                + rs.redact(str(outcome.get("stderr", outcome.get("reason", "unknown")))),
+                file=sys.stderr,
+            )
+
+    _heartbeat(force=True)
 
     try:
         while True:
@@ -264,6 +368,7 @@ def run_shift(
                         lease_seconds=lease_seconds,
                     )
                     rs.save_state(latest, target_state)
+            _heartbeat()
             if outcome.get("ok") is False and outcome.get("returncode") == 2:
                 # Engineer lock contention: another local worker holds the lock.
                 reason = "engineer_lock_busy"
@@ -313,6 +418,7 @@ def run_shift(
         "last_commit": latest.get("last_commit", ""),
         "telemetry_line_count": latest.get("telemetry_line_count", 0),
         "fence_line_count": latest.get("fence_line_count", 0),
+        "heartbeat_pushes": heartbeat_pushes,
         "state": rs.redact_structure(latest),
     }
     write_outputs(
@@ -337,6 +443,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--checkpoint-every", type=int, default=3)
     parser.add_argument("--max-cycles", type=int, default=None)
     parser.add_argument("--summary-file", default=None)
+    parser.add_argument(
+        "--push-heartbeat",
+        action="store_true",
+        help="commit and push state/telemetry periodically to keep the remote lease fresh",
+    )
+    parser.add_argument("--heartbeat-seconds", type=float, default=300.0)
+    parser.add_argument("--branch", default="v2.0-autonomy")
     parser.add_argument(
         "--dry-run",
         action="store_true",
@@ -367,6 +480,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         checkpoint_every=args.checkpoint_every,
         max_cycles=args.max_cycles,
         dry_run=dry_run,
+        push_heartbeat=args.push_heartbeat,
+        heartbeat_seconds=args.heartbeat_seconds,
+        branch=args.branch,
     )
     print(json.dumps(summary, indent=2, sort_keys=True))
     if args.summary_file:

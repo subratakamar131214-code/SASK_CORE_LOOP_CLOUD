@@ -58,7 +58,7 @@ jobs:
           fi
           git commit -m "relay(watchdog): baton decision (${{ steps.decide.outputs.action }}) [skip ci]"
           for attempt in 1 2 3; do
-            if git pull --rebase --autostash origin v2.0-autonomy && git push origin HEAD:v2.0-autonomy; then
+            if git fetch origin v2.0-autonomy && git -c rebase.autoStash=true rebase origin/v2.0-autonomy && git push origin HEAD:v2.0-autonomy; then
               echo "Pushed baton decision (attempt $attempt)."
               exit 0
             fi
@@ -81,7 +81,8 @@ jobs:
             git add -- state/relay_state.json
             if git diff --cached --quiet; then return 0; fi
             git commit -m "$1" >/dev/null 2>&1 || return 0
-            git pull --rebase --autostash origin v2.0-autonomy >/dev/null 2>&1 || { git rebase --abort >/dev/null 2>&1 || true; return 0; }
+            git fetch origin v2.0-autonomy >/dev/null 2>&1 || return 0
+            git -c rebase.autoStash=true rebase origin/v2.0-autonomy >/dev/null 2>&1 || { git rebase --abort >/dev/null 2>&1 || true; return 0; }
             git push origin HEAD:v2.0-autonomy >/dev/null 2>&1 || echo "State push failed; watchdog will retry."
           }
           dispatch_github() {

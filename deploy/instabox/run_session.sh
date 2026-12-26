@@ -61,6 +61,10 @@ if [ "${SASK_RELAY_ENABLED:-0}" = "1" ] || [[ "$REPO_ROOT" == /data/SASK_CORE_LO
   HEAD_SHA="$(git rev-parse HEAD 2>/dev/null || true)"
   echo "Turn B start: repo=$REPO_ROOT head=${HEAD_SHA:0:12} max=${RELAY_MAX_SECONDS}s"
 
+  HEARTBEAT_ARGS=()
+  if [ "$RELAY_PUSH" = "1" ]; then
+    HEARTBEAT_ARGS=(--push-heartbeat --heartbeat-seconds "${SASK_RELAY_HEARTBEAT_SECONDS:-300}" --branch "$BRANCH")
+  fi
   set +e
   "$PYTHON_BIN" "$REPO_ROOT/scripts/relay_loop.py" \
     --runner instabox \
@@ -70,6 +74,7 @@ if [ "${SASK_RELAY_ENABLED:-0}" = "1" ] || [[ "$REPO_ROOT" == /data/SASK_CORE_LO
     --shift-seconds "$RELAY_SHIFT_SECONDS" \
     --lease-seconds "$RELAY_LEASE_SECONDS" \
     --checkpoint-every "$RELAY_CHECKPOINT_EVERY" \
+    ${HEARTBEAT_ARGS[@]+"${HEARTBEAT_ARGS[@]}"} \
     --summary-file "$SUMMARY_FILE"
   LOOP_EXIT=$?
   set -e
@@ -104,7 +109,7 @@ if [ "${SASK_RELAY_ENABLED:-0}" = "1" ] || [[ "$REPO_ROOT" == /data/SASK_CORE_LO
     else
       git commit -m "relay(instabox): checkpoint shift $(date -u +%Y-%m-%dT%H:%M:%SZ) [skip ci]" >/dev/null 2>&1 || true
       for attempt in 1 2 3; do
-        if git pull --rebase --autostash origin "$BRANCH" >/dev/null 2>&1 && git push origin "HEAD:$BRANCH" >/dev/null 2>&1; then
+        if git fetch origin "$BRANCH" >/dev/null 2>&1 && git -c rebase.autoStash=true rebase "origin/$BRANCH" >/dev/null 2>&1 && git push origin "HEAD:$BRANCH" >/dev/null 2>&1; then
           PUSH_OK=1
           echo "Pushed relay state to origin/$BRANCH (attempt $attempt)."
           break

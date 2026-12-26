@@ -452,6 +452,50 @@ class TestRelayLoopWithMockedCycles(unittest.TestCase):
             self.assertGreaterEqual(len(state2["history"]), 3)
             self.assertEqual(state2["history"][-1]["to"], "github_actions")
 
+    def test_heartbeat_pushes_keep_lease_fresh_without_force(self):
+        with tempfile.TemporaryDirectory() as raw:
+            repo = Path(raw)
+            state_path = repo / "state" / "relay_state.json"
+            pushes = []
+
+            def fake_push(repo_root, branch, message):
+                pushes.append((str(repo_root), branch, message))
+                return {"ok": True, "pushed": True}
+
+            summary = relay_loop.run_shift(
+                runner="github_actions",
+                repo_root=repo,
+                state_path=state_path,
+                max_seconds=60,
+                max_cycles=2,
+                checkpoint_every=1,
+                dry_run=True,
+                cycle_runner=self._fake_cycle([]),
+                push_heartbeat=True,
+                heartbeat_seconds=0,
+                push_fn=fake_push,
+            )
+            self.assertTrue(summary["ran"])
+            self.assertGreaterEqual(len(pushes), 2)
+            self.assertEqual(summary["heartbeat_pushes"], len(pushes))
+            for _, branch, message in pushes:
+                self.assertEqual(branch, "v2.0-autonomy")
+                self.assertIn("[skip ci]", message)
+
+            # Direct push helper uses pull --rebase and push without --force.
+            runner = FakeRunner(
+                lambda argv, kwargs: FakeCompleted(1, "", "") if "--quiet" in argv and "diff" in argv else FakeCompleted(0, "", "")
+            )
+            (repo / "cycle_telemetry.jsonl").write_text("{}\n", encoding="utf-8")
+            result = relay_loop.push_relay_state(repo, "v2.0-autonomy", "relay: test [skip ci]", runner=runner)
+            self.assertTrue(result["ok"])
+            self.assertTrue(result["pushed"])
+            all_argv = " ".join(" ".join(call["argv"]) for call in runner.calls)
+            self.assertIn("fetch origin v2.0-autonomy", all_argv)
+            self.assertIn("rebase origin/v2.0-autonomy", all_argv)
+            self.assertIn("HEAD:v2.0-autonomy", all_argv)
+            self.assertNotIn("--force", all_argv)
+
     def test_loop_does_not_run_when_other_runner_holds_lease(self):
         with tempfile.TemporaryDirectory() as raw:
             repo = Path(raw)
@@ -520,6 +564,7 @@ class TestRelayWorkflowsAndScript(unittest.TestCase):
             "ref: v2.0-autonomy",
             "scripts/relay_loop.py",
             "--runner github_actions",
+            "--push-heartbeat",
             "cycle_telemetry.jsonl",
             "state/fence_ledger.jsonl",
             "state/relay_state.json",
@@ -559,6 +604,7 @@ class TestRelayWorkflowsAndScript(unittest.TestCase):
             "Turn B: InstaBox relay shift",
             "scripts/relay_loop.py",
             "--runner instabox",
+            "--push-heartbeat",
             "state/relay_state.json",
             "cycle_telemetry.jsonl",
             "state/fence_ledger.jsonl",

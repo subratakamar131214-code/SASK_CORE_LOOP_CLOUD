@@ -50,6 +50,9 @@ jobs:
             --shift-seconds 19800 \
             --lease-seconds 900 \
             --checkpoint-every 3 \
+            --push-heartbeat \
+            --heartbeat-seconds 300 \
+            --branch v2.0-autonomy \
             --dry-run
 
       - name: Commit and push relay state
@@ -67,7 +70,7 @@ jobs:
           fi
           git commit -m "relay(github-actions): checkpoint shift [skip ci]"
           for attempt in 1 2 3; do
-            if git pull --rebase --autostash origin v2.0-autonomy && git push origin HEAD:v2.0-autonomy; then
+            if git fetch origin v2.0-autonomy && git -c rebase.autoStash=true rebase origin/v2.0-autonomy && git push origin HEAD:v2.0-autonomy; then
               echo "Pushed relay state (attempt $attempt)."
               exit 0
             fi
@@ -92,7 +95,8 @@ jobs:
             done
             if git diff --cached --quiet; then return 0; fi
             git commit -m "$1" >/dev/null 2>&1 || return 0
-            git pull --rebase --autostash origin v2.0-autonomy >/dev/null 2>&1 || { git rebase --abort >/dev/null 2>&1 || true; return 0; }
+            git fetch origin v2.0-autonomy >/dev/null 2>&1 || return 0
+            git -c rebase.autoStash=true rebase origin/v2.0-autonomy >/dev/null 2>&1 || { git rebase --abort >/dev/null 2>&1 || true; return 0; }
             git push origin HEAD:v2.0-autonomy >/dev/null 2>&1 || echo "State push failed; watchdog will recover."
           }
           dispatch_github() {
