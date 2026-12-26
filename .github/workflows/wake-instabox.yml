@@ -23,7 +23,7 @@ jobs:
       # Native InstaBox CLI/API auth is used. Legacy static SSH secrets
       # (INSTABOX_HOST, INSTABOX_PORT, INSTABOX_SSH_KEY) are not required.
       INSTABOX_API_KEY: ${{ secrets.INSTABOX_API_KEY }}
-      INSTABOX_MACHINE: ${{ vars.INSTABOX_MACHINE || 'sask-core-loop' }}
+      INSTABOX_MACHINE: ${{ vars.INSTABOX_MACHINE || 'sask-loop-core-cloud' }}
     steps:
       - name: Check out v2.0-autonomy code and relay state
         uses: actions/checkout@v4
@@ -36,6 +36,13 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+
+      - name: Probe InstaBox connectivity (redacted)
+        env:
+          INSTABOX_API_KEY: ${{ secrets.INSTABOX_API_KEY }}
+          INSTABOX_MACHINE: ${{ vars.INSTABOX_MACHINE || 'sask-loop-core-cloud' }}
+        run: |
+          python scripts/relay_watchdog.py --probe-only --machine "$INSTABOX_MACHINE"
 
       - name: Decide baton holder (probe InstaBox, catch 409 cooldown)
         id: decide
@@ -72,7 +79,7 @@ jobs:
         if: steps.decide.outputs.action == 'run_instabox'
         env:
           INSTABOX_API_KEY: ${{ secrets.INSTABOX_API_KEY }}
-          INSTABOX_MACHINE: ${{ vars.INSTABOX_MACHINE || 'sask-core-loop' }}
+          INSTABOX_MACHINE: ${{ vars.INSTABOX_MACHINE || 'sask-loop-core-cloud' }}
         run: |
           set -uo pipefail
           commit_push_state() {
