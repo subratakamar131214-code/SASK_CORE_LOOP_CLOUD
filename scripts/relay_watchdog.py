@@ -112,7 +112,20 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--github-output", default=os.environ.get("GITHUB_OUTPUT"))
     parser.add_argument("--commit", default="")
     parser.add_argument("--skip-probe", action="store_true")
+    parser.add_argument(
+        "--probe-only",
+        action="store_true",
+        help="probe InstaBox and print the redacted result without changing state",
+    )
     args = parser.parse_args(argv)
+
+    if args.probe_only:
+        probe = probe_instabox(args.machine)
+        payload = rs.redact_structure(
+            {"ok": True, "machine": args.machine, "probe": probe}
+        )
+        print(json.dumps(payload, indent=2, sort_keys=True))
+        return 0
 
     state_path = Path(args.state)
 

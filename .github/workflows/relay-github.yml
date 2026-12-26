@@ -22,7 +22,7 @@ jobs:
     timeout-minutes: 330
     env:
       SASK_RELAY_DRY_RUN: "1"
-      INSTABOX_MACHINE: ${{ vars.INSTABOX_MACHINE || 'sask-core-loop' }}
+      INSTABOX_MACHINE: ${{ vars.INSTABOX_MACHINE || 'sask-loop-core-cloud' }}
     steps:
       - name: Check out v2.0-autonomy code
         uses: actions/checkout@v4
@@ -84,7 +84,7 @@ jobs:
         if: steps.shift.outputs.ran == 'true'
         env:
           INSTABOX_API_KEY: ${{ secrets.INSTABOX_API_KEY }}
-          INSTABOX_MACHINE: ${{ vars.INSTABOX_MACHINE || 'sask-core-loop' }}
+          INSTABOX_MACHINE: ${{ vars.INSTABOX_MACHINE || 'sask-loop-core-cloud' }}
         run: |
           set -uo pipefail
           commit_push_state() {
