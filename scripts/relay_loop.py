@@ -239,6 +239,7 @@ def run_shift(
     sleep_fn=time.sleep,
     push_heartbeat: bool = False,
     heartbeat_seconds: float = 300.0,
+    cycle_pause_seconds: float = 0.0,
     branch: str = "v2.0-autonomy",
     push_fn=None,
 ) -> Dict[str, Any]:
@@ -375,6 +376,10 @@ def run_shift(
                 break
             if not outcome.get("ok"):
                 sleep_fn(min(5.0, max(0.0, deadline - clock())))
+            elif float(cycle_pause_seconds) > 0:
+                pause = min(float(cycle_pause_seconds), max(0.0, deadline - clock()))
+                if pause > 0:
+                    sleep_fn(pause)
     finally:
         for sig, previous in installed:
             try:
@@ -442,6 +447,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--lease-seconds", type=int, default=rs.DEFAULT_LEASE_SECONDS)
     parser.add_argument("--checkpoint-every", type=int, default=3)
     parser.add_argument("--max-cycles", type=int, default=None)
+    parser.add_argument(
+        "--cycle-pause-seconds",
+        type=float,
+        default=30.0,
+        help="pause between engineer cycles to bound telemetry growth",
+    )
     parser.add_argument("--summary-file", default=None)
     parser.add_argument(
         "--push-heartbeat",
@@ -482,6 +493,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         dry_run=dry_run,
         push_heartbeat=args.push_heartbeat,
         heartbeat_seconds=args.heartbeat_seconds,
+        cycle_pause_seconds=args.cycle_pause_seconds,
         branch=args.branch,
     )
     print(json.dumps(summary, indent=2, sort_keys=True))

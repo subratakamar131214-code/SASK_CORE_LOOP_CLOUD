@@ -526,6 +526,37 @@ class TestRelayLoopWithMockedCycles(unittest.TestCase):
             self.assertEqual(summary["reason"], "lease_held")
             self.assertEqual(called, [])
 
+    def test_loop_pause_bounds_cycle_rate(self):
+        with tempfile.TemporaryDirectory() as raw:
+            repo = Path(raw)
+            state_path = repo / "state" / "relay_state.json"
+            sleeps = []
+            clock_state = {"t": 0.0}
+
+            def clock():
+                return clock_state["t"]
+
+            def sleep_fn(seconds):
+                sleeps.append(seconds)
+                clock_state["t"] += seconds
+
+            summary = relay_loop.run_shift(
+                runner="github_actions",
+                repo_root=repo,
+                state_path=state_path,
+                max_seconds=100,
+                max_cycles=3,
+                checkpoint_every=1,
+                dry_run=True,
+                cycle_runner=self._fake_cycle([]),
+                clock=clock,
+                sleep_fn=sleep_fn,
+                cycle_pause_seconds=30.0,
+            )
+            self.assertEqual(summary["cycles_run"], 3)
+            self.assertTrue(sleeps)
+            self.assertTrue(all(0 < item <= 30.0 for item in sleeps))
+
     def test_loop_handles_signal_and_handoff(self):
         with tempfile.TemporaryDirectory() as raw:
             repo = Path(raw)
