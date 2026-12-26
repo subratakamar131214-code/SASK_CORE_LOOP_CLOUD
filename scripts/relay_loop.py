@@ -1,0 +1,385 @@
+#!/usr/bin/env python3
+"""Shared ping-pong relay shift loop.
+
+Runs bounded cycles of the SASK autonomous loop for one runner
+(``github_actions`` or ``instabox``), records progress checkpoints in
+``state/relay_state.json``, and hands the baton to the other runner at the end
+of the shift. The workflow or InstaBox script then pushes the updated
+telemetry, fence ledger, and relay state and signals the next runner.
+
+The loop never prints secret values. Child processes get a sanitized
+environment.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from core import relay_state as rs  # noqa: E402
+
+TELEMETRY_NAME = "cycle_telemetry.jsonl"
+FENCE_CANDIDATES = (
+    Path("state") / "fence_ledger.jsonl",
+    Path("fence_ledger.jsonl"),
+)
+
+
+def count_lines(path: Path) -> int:
+    try:
+        with open(path, "rb") as handle:
+            total = 0
+            last = b""
+            while True:
+                chunk = handle.read(1024 * 1024)
+                if not chunk:
+                    break
+                total += chunk.count(b"\n")
+                last = chunk[-1:]
+            if last and last != b"\n":
+                total += 1
+            return total
+    except OSError:
+        return 0
+
+
+def current_commit(repo_root: Path) -> str:
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(repo_root), "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            env=rs.sanitize_env(),
+        )
+        if result.returncode == 0:
+            return result.stdout.strip()
+    except OSError:
+        pass
+    return ""
+
+
+def fence_path(repo_root: Path) -> Path:
+    for candidate in FENCE_CANDIDATES:
+        path = repo_root / candidate
+        if path.exists():
+            return path
+    return repo_root / FENCE_CANDIDATES[0]
+
+
+def write_outputs(pairs: Dict[str, Any]) -> None:
+    out_file = os.environ.get("GITHUB_OUTPUT")
+    if not out_file:
+        return
+    try:
+        with open(out_file, "a", encoding="utf-8") as handle:
+            for key, value in pairs.items():
+                text = str(value).replace("\n", " ")
+                handle.write(f"{key}={text}\n")
+    except OSError:
+        pass
+
+
+def run_engineer_cycle(
+    *,
+    repo_root: Path,
+    cycle: int,
+    dry_run: bool,
+    timeout_seconds: float,
+) -> Dict[str, Any]:
+    args: List[str] = [
+        sys.executable,
+        str(repo_root / "engineer.py"),
+        "--cycle",
+        str(cycle),
+        "--seed",
+        str(cycle),
+        "--repo-root",
+        str(repo_root),
+    ]
+    if dry_run:
+        args.append("--dry-run")
+    env = rs.sanitize_env()
+    started = time.time()
+    try:
+        completed = subprocess.run(
+            args,
+            cwd=str(repo_root),
+            capture_output=True,
+            text=True,
+            timeout=max(30.0, float(timeout_seconds)),
+            env=env,
+        )
+        return {
+            "ok": completed.returncode == 0,
+            "returncode": completed.returncode,
+            "stdout": rs.redact(completed.stdout or ""),
+            "stderr": rs.redact(completed.stderr or ""),
+            "seconds": round(time.time() - started, 3),
+        }
+    except subprocess.TimeoutExpired as exc:
+        stdout = exc.stdout if isinstance(exc.stdout, str) else ""
+        stderr = exc.stderr if isinstance(exc.stderr, str) else ""
+        return {
+            "ok": False,
+            "returncode": 124,
+            "stdout": rs.redact(stdout),
+            "stderr": rs.redact(stderr),
+            "seconds": round(time.time() - started, 3),
+            "timed_out": True,
+        }
+    except OSError as exc:
+        return {
+            "ok": False,
+            "returncode": 127,
+            "stdout": "",
+            "stderr": rs.redact(str(exc)),
+            "seconds": round(time.time() - started, 3),
+        }
+
+
+def run_shift(
+    *,
+    runner: str,
+    repo_root: Path = REPO_ROOT,
+    state_path: Optional[Path] = None,
+    max_seconds: int = rs.GITHUB_LOOP_SECONDS,
+    shift_seconds: Optional[int] = None,
+    lease_seconds: int = rs.DEFAULT_LEASE_SECONDS,
+    checkpoint_every: int = 3,
+    max_cycles: Optional[int] = None,
+    dry_run: bool = True,
+    cycle_runner=run_engineer_cycle,
+    clock=time.time,
+    sleep_fn=time.sleep,
+) -> Dict[str, Any]:
+    """Run one bounded shift and return a redacted summary."""
+    target_state = Path(state_path) if state_path is not None else repo_root / rs.DEFAULT_STATE_RELATIVE
+    shift = int(shift_seconds if shift_seconds is not None else rs.default_shift_seconds(runner))
+    commit = current_commit(repo_root)
+    with rs.state_lock(target_state) as acquired:
+        if not acquired:
+            return {"ran": False, "acquired": False, "reason": "state_lock_timeout", "runner": runner}
+        state = rs.load_state(target_state)
+        result = rs.try_acquire(
+            state,
+            runner,
+            shift_seconds=shift,
+            lease_seconds=lease_seconds,
+            commit=commit,
+        )
+        state = result["state"]
+        if result.get("acquired"):
+            rs.save_state(state, target_state)
+    if not result.get("acquired"):
+        return {
+            "ran": False,
+            "acquired": False,
+            "reason": result.get("reason", "lease_held"),
+            "holder": result.get("holder"),
+            "runner": runner,
+        }
+
+    stop = {"signal": None}
+
+    def _handler(signum, _frame):  # pragma: no cover - exercised by signals
+        stop["signal"] = signum
+
+    installed = []
+    for sig_name in ("SIGINT", "SIGTERM"):
+        sig = getattr(signal, sig_name, None)
+        if sig is None:
+            continue
+        try:
+            previous = signal.signal(sig, _handler)
+            installed.append((sig, previous))
+        except (ValueError, OSError):
+            pass
+
+    started = clock()
+    deadline = started + max(0.0, float(max_seconds))
+    cycle = int(state.get("cycle_count", 0) or 0)
+    cycles_run = 0
+    cycle_results: List[Dict[str, Any]] = []
+    reason = "shift_cap_reached"
+    telemetry_file = repo_root / TELEMETRY_NAME
+    fence_file = fence_path(repo_root)
+
+    try:
+        while True:
+            if stop["signal"] is not None:
+                reason = "signal_received"
+                break
+            remaining = deadline - clock()
+            if remaining <= 0:
+                reason = "shift_cap_reached"
+                break
+            if max_cycles is not None and cycles_run >= int(max_cycles):
+                reason = "cycle_limit"
+                break
+
+            cycle += 1
+            outcome = cycle_runner(
+                repo_root=repo_root,
+                cycle=cycle,
+                dry_run=dry_run,
+                timeout_seconds=min(900.0, max(30.0, remaining)),
+            )
+            cycles_run += 1
+            outcome["cycle"] = cycle
+            cycle_results.append(outcome)
+            if outcome.get("stdout"):
+                print(outcome["stdout"].rstrip())
+            if outcome.get("stderr"):
+                print(outcome["stderr"].rstrip(), file=sys.stderr)
+
+            should_record = (
+                cycles_run % max(1, int(checkpoint_every)) == 0
+                or outcome.get("ok") is False
+            )
+            with rs.state_lock(target_state) as acquired_lock:
+                if acquired_lock:
+                    latest = rs.load_state(target_state)
+                    latest = rs.checkpoint(
+                        latest,
+                        cycle_count=cycle,
+                        commit=current_commit(repo_root) or commit,
+                        telemetry_line_count=count_lines(telemetry_file)
+                        if should_record
+                        else latest.get("telemetry_line_count"),
+                        fence_line_count=count_lines(fence_file)
+                        if should_record
+                        else latest.get("fence_line_count"),
+                        lease_seconds=lease_seconds,
+                    )
+                    rs.save_state(latest, target_state)
+            if outcome.get("ok") is False and outcome.get("returncode") == 2:
+                # Engineer lock contention: another local worker holds the lock.
+                reason = "engineer_lock_busy"
+                break
+            if not outcome.get("ok"):
+                sleep_fn(min(5.0, max(0.0, deadline - clock())))
+    finally:
+        for sig, previous in installed:
+            try:
+                signal.signal(sig, previous)
+            except (ValueError, OSError):
+                pass
+
+    next_runner = rs.other_runner(runner)
+    with rs.state_lock(target_state) as acquired_lock:
+        if acquired_lock:
+            latest = rs.load_state(target_state)
+            latest = rs.checkpoint(
+                latest,
+                cycle_count=cycle,
+                commit=current_commit(repo_root) or commit,
+                telemetry_line_count=count_lines(telemetry_file),
+                fence_line_count=count_lines(fence_file),
+                lease_seconds=lease_seconds,
+            )
+            if latest.get("active_runner") == runner:
+                latest = rs.handoff(
+                    latest,
+                    next_runner,
+                    reason=f"{runner}_{reason}",
+                    shift_seconds=rs.default_shift_seconds(next_runner),
+                    lease_seconds=rs.DEFAULT_LEASE_SECONDS,
+                    commit=current_commit(repo_root) or commit,
+                )
+            latest = rs.save_state(latest, target_state)
+        else:  # pragma: no cover - defensive path
+            latest = rs.load_state(target_state)
+
+    summary = {
+        "ran": True,
+        "acquired": True,
+        "runner": runner,
+        "cycles_run": cycles_run,
+        "cycle_count": latest.get("cycle_count", cycle),
+        "reason": reason,
+        "handoff_to": next_runner,
+        "last_commit": latest.get("last_commit", ""),
+        "telemetry_line_count": latest.get("telemetry_line_count", 0),
+        "fence_line_count": latest.get("fence_line_count", 0),
+        "state": rs.redact_structure(latest),
+    }
+    write_outputs(
+        {
+            "ran": "true",
+            "handoff_to": next_runner,
+            "cycles_run": cycles_run,
+            "reason": reason,
+        }
+    )
+    return rs.redact_structure(summary)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Run one SASK relay shift")
+    parser.add_argument("--runner", required=True, choices=rs.RUNNERS)
+    parser.add_argument("--repo-root", default=str(REPO_ROOT))
+    parser.add_argument("--state-path", default=None)
+    parser.add_argument("--max-seconds", type=int, default=rs.GITHUB_LOOP_SECONDS)
+    parser.add_argument("--shift-seconds", type=int, default=None)
+    parser.add_argument("--lease-seconds", type=int, default=rs.DEFAULT_LEASE_SECONDS)
+    parser.add_argument("--checkpoint-every", type=int, default=3)
+    parser.add_argument("--max-cycles", type=int, default=None)
+    parser.add_argument("--summary-file", default=None)
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="pass --dry-run to engineer.py (default unless SASK_RELAY_DRY_RUN=0)",
+    )
+    parser.add_argument(
+        "--allow-mutations",
+        action="store_true",
+        help="run engineer.py without --dry-run",
+    )
+    return parser
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    args = build_parser().parse_args(argv)
+    dry_run = True
+    if args.allow_mutations or os.environ.get("SASK_RELAY_DRY_RUN", "1") == "0":
+        dry_run = False
+    if args.dry_run:
+        dry_run = True
+    summary = run_shift(
+        runner=args.runner,
+        repo_root=Path(args.repo_root),
+        state_path=Path(args.state_path) if args.state_path else None,
+        max_seconds=args.max_seconds,
+        shift_seconds=args.shift_seconds,
+        lease_seconds=args.lease_seconds,
+        checkpoint_every=args.checkpoint_every,
+        max_cycles=args.max_cycles,
+        dry_run=dry_run,
+    )
+    print(json.dumps(summary, indent=2, sort_keys=True))
+    if args.summary_file:
+        try:
+            target = Path(args.summary_file)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        except OSError:
+            pass
+    if not summary.get("ran", False):
+        write_outputs({"ran": "false", "handoff_to": ""})
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

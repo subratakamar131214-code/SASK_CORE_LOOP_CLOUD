@@ -30,6 +30,116 @@ fi
 
 echo "SASK runner boot: commit $(git -C "$REPO_ROOT" rev-parse --short HEAD 2>/dev/null || echo unknown) at $(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
+# ---------------------------------------------------------------------------
+# Turn B: InstaBox relay shift (GitHub Actions <-> InstaBox ping-pong)
+# Active when this checkout is the InstaBox mirror or SASK_RELAY_ENABLED=1.
+# ---------------------------------------------------------------------------
+if [ "${SASK_RELAY_ENABLED:-0}" = "1" ] || [[ "$REPO_ROOT" == /data/SASK_CORE_LOOP_CLOUD* ]]; then
+  BRANCH="${SASK_RELAY_BRANCH:-v2.0-autonomy}"
+  RELAY_MAX_SECONDS="${SASK_RELAY_MAX_SECONDS:-27000}"
+  RELAY_SHIFT_SECONDS="${SASK_RELAY_SHIFT_SECONDS:-27000}"
+  RELAY_LEASE_SECONDS="${SASK_RELAY_LEASE_SECONDS:-900}"
+  RELAY_CHECKPOINT_EVERY="${SASK_RELAY_CHECKPOINT_EVERY:-3}"
+  RELAY_PUSH="${SASK_RELAY_PUSH:-1}"
+  PYTHON_BIN="$(command -v python3 || command -v python || true)"
+  if [ -z "$PYTHON_BIN" ]; then
+    echo "No python interpreter found; cannot run relay shift."
+    exit 0
+  fi
+  cd "$REPO_ROOT"
+  mkdir -p "$REPO_ROOT/reports"
+  SUMMARY_FILE="$REPO_ROOT/reports/relay_summary_instabox.json"
+
+  # Pull the latest v2.0-autonomy code and relay state. Never force.
+  if git rev-parse --git-dir >/dev/null 2>&1; then
+    git fetch origin "$BRANCH" >/dev/null 2>&1 || echo "fetch origin $BRANCH failed; using local HEAD"
+    if ! git pull --rebase --autostash origin "$BRANCH" >/dev/null 2>&1; then
+      git rebase --abort >/dev/null 2>&1 || true
+      echo "pull --rebase failed; continuing with local HEAD"
+    fi
+  fi
+  HEAD_SHA="$(git rev-parse HEAD 2>/dev/null || true)"
+  echo "Turn B start: repo=$REPO_ROOT head=${HEAD_SHA:0:12} max=${RELAY_MAX_SECONDS}s"
+
+  set +e
+  "$PYTHON_BIN" "$REPO_ROOT/scripts/relay_loop.py" \
+    --runner instabox \
+    --repo-root "$REPO_ROOT" \
+    --state-path "$REPO_ROOT/state/relay_state.json" \
+    --max-seconds "$RELAY_MAX_SECONDS" \
+    --shift-seconds "$RELAY_SHIFT_SECONDS" \
+    --lease-seconds "$RELAY_LEASE_SECONDS" \
+    --checkpoint-every "$RELAY_CHECKPOINT_EVERY" \
+    --summary-file "$SUMMARY_FILE"
+  LOOP_EXIT=$?
+  set -e
+  echo "Turn B loop exit=$LOOP_EXIT"
+
+  RAN="false"
+  if [ -f "$SUMMARY_FILE" ]; then
+    RAN="$("$PYTHON_BIN" -c 'import json,sys; print(str(json.load(open(sys.argv[1], encoding="utf-8")).get("ran", False)).lower())' "$SUMMARY_FILE" 2>/dev/null || echo false)"
+  fi
+  if [ "$RAN" != "true" ]; then
+    echo "Turn B did not run this cycle (lease held or cooldown). Exiting cleanly."
+    exit 0
+  fi
+
+  # Bounded verification after the shift; log failure but do not fail red.
+  if [ "${SASK_RELAY_VERIFY:-1}" = "1" ]; then
+    timeout 900 "$PYTHON_BIN" "$REPO_ROOT/verify.py"
+    echo "verify.py exit=$?"
+  fi
+
+  PUSH_OK=0
+  if [ "$RELAY_PUSH" = "1" ] && git rev-parse --git-dir >/dev/null 2>&1; then
+    git config user.name >/dev/null 2>&1 || git config user.name "sask-instabox-relay"
+    git config user.email >/dev/null 2>&1 || git config user.email "sask-instabox@localhost"
+    for rel in cycle_telemetry.jsonl state/fence_ledger.jsonl fence_ledger.jsonl state/relay_state.json; do
+      if [ -e "$REPO_ROOT/$rel" ]; then
+        git add -- "$rel" 2>/dev/null || true
+      fi
+    done
+    if git diff --cached --quiet; then
+      PUSH_OK=1
+    else
+      git commit -m "relay(instabox): checkpoint shift $(date -u +%Y-%m-%dT%H:%M:%SZ) [skip ci]" >/dev/null 2>&1 || true
+      for attempt in 1 2 3; do
+        if git pull --rebase --autostash origin "$BRANCH" >/dev/null 2>&1 && git push origin "HEAD:$BRANCH" >/dev/null 2>&1; then
+          PUSH_OK=1
+          echo "Pushed relay state to origin/$BRANCH (attempt $attempt)."
+          break
+        fi
+        git rebase --abort >/dev/null 2>&1 || true
+        sleep 5
+      done
+      if [ "$PUSH_OK" != "1" ]; then
+        echo "Relay state push failed; watchdog will recover after lease expiry."
+      fi
+    fi
+  fi
+
+  # Signal Turn A (GitHub Actions) via workflow dispatch if credentials exist.
+  if [ "$PUSH_OK" = "1" ] && command -v gh >/dev/null 2>&1; then
+    REMOTE_URL="$(git remote get-url origin 2>/dev/null || true)"
+    GH_REPO="$(printf '%s' "$REMOTE_URL" | sed -E 's#.*github\.com[:/]([^/]+/[^/]+?)(\.git)?$#\1#')"
+    if [[ "$GH_REPO" == */* ]]; then
+      DISPATCH_TOKEN="${GH_DISPATCH_TOKEN:-${GH_TOKEN:-${GITHUB_TOKEN:-}}}"
+      if [ -n "$DISPATCH_TOKEN" ]; then
+        if GH_TOKEN="$DISPATCH_TOKEN" gh workflow run relay-github.yml --ref main --repo "$GH_REPO" >/dev/null 2>&1; then
+          echo "Dispatched Turn A workflow relay-github.yml on main."
+        else
+          echo "Workflow dispatch not permitted; scheduled cron/watchdog will pick up the baton."
+        fi
+      else
+        echo "No dispatch token configured; scheduled cron/watchdog will pick up the baton."
+      fi
+    fi
+  fi
+
+  echo "Turn B complete."
+  exit 0
+fi
+
 # Load .env safely if present (never export secrets to environment)
 ENVE="$REPO_ROOT/.env"
 if [ -f "$ENVE" ]; then
