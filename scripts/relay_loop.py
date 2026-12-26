@@ -113,7 +113,7 @@ def push_relay_state(
         )
 
     try:
-        added = git(["add", "--", *existing])
+        added = git(["add", "-f", "--", *existing])
         if added.returncode != 0:
             return {"ok": False, "pushed": False, "stage": "add", "stderr": rs.redact(added.stderr)}
         diff = git(["diff", "--cached", "--quiet"])

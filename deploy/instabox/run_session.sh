@@ -101,7 +101,7 @@ if [ "${SASK_RELAY_ENABLED:-0}" = "1" ] || [[ "$REPO_ROOT" == /data/SASK_CORE_LO
     git config user.email >/dev/null 2>&1 || git config user.email "sask-instabox@localhost"
     for rel in cycle_telemetry.jsonl state/fence_ledger.jsonl fence_ledger.jsonl state/relay_state.json; do
       if [ -e "$REPO_ROOT/$rel" ]; then
-        git add -- "$rel" 2>/dev/null || true
+        git add -f -- "$rel" 2>/dev/null || true
       fi
     done
     if git diff --cached --quiet; then

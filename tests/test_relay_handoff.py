@@ -491,6 +491,7 @@ class TestRelayLoopWithMockedCycles(unittest.TestCase):
             self.assertTrue(result["ok"])
             self.assertTrue(result["pushed"])
             all_argv = " ".join(" ".join(call["argv"]) for call in runner.calls)
+            self.assertIn("add -f --", all_argv)
             self.assertIn("fetch origin v2.0-autonomy", all_argv)
             self.assertIn("rebase origin/v2.0-autonomy", all_argv)
             self.assertIn("HEAD:v2.0-autonomy", all_argv)
