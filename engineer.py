@@ -384,12 +384,22 @@ class EngineeringEngine:
         circuit = _instabox_circuit_snapshot(self.repo_root)
         metrics["non_trivial_passed_24h"] = health["artifacts_accepted_24h"]
         metrics["instabox_circuit"] = circuit
+        try:
+            from telemetry_hooks import collect_extended_telemetry
+
+            extended = collect_extended_telemetry(self.repo_root)
+        except Exception:
+            extended = {}
+        for _key, _value in extended.items():
+            metrics.setdefault(_key, _value)
         record["metrics"] = dict(metrics)
         record["artifacts_accepted_24h"] = health["artifacts_accepted_24h"]
         record["toy_pass_rate"] = health["toy_pass_rate"]
         record["repeat_failure_signature"] = health["repeat_failure_signature"]
         record["non_trivial_passed_24h"] = health["artifacts_accepted_24h"]
         record["instabox_circuit"] = circuit
+        for _key, _value in extended.items():
+            record.setdefault(_key, _value)
         try:
             ledger = self.repo_root / "cycle_telemetry.jsonl"
             ledger.parent.mkdir(parents=True, exist_ok=True)

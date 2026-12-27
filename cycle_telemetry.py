@@ -277,6 +277,20 @@ class CycleRecorder:
             steps = sorted(self.steps, key=lambda item: item.get("duration_ms", 0), reverse=True)
             progress = _real_progress_fields()
             circuit = _instabox_circuit_state()
+            extended: Dict[str, Any] = {}
+            try:
+                from telemetry_hooks import collect_extended_telemetry
+
+                extended = collect_extended_telemetry(
+                    ROOT,
+                    rss_mb_peak=(
+                        max(self.peak_rss_mb or 0.0, rss_end or 0.0)
+                        if (self.peak_rss_mb or rss_end)
+                        else None
+                    ),
+                )
+            except Exception:
+                extended = {}
             record: Dict[str, Any] = {
                 "cycle_id": self.cycle_id,
                 "source": self.source,
@@ -309,6 +323,8 @@ class CycleRecorder:
                 "repeat_failure_signature": progress["repeat_failure_signature"],
                 "instabox_circuit": circuit,
             }
+            for _key, _value in extended.items():
+                record.setdefault(_key, _value)
             append_record(record)
             return record
         except Exception:

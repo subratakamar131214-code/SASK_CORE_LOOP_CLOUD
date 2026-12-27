@@ -43,6 +43,9 @@ jobs:
       - name: Report telemetry hooks and InstaBox circuit state
         run: |
           python core/health_metrics.py --json
+          python solver_registry.py --check
+          python solver_factory.py --dry-run --json
+          python telemetry_hooks.py
           python -c "import json; d=json.load(open('state/relay_state.json', encoding='utf-8')); print(json.dumps({k: d.get(k) for k in ('active_runner', 'instabox_circuit_open', 'instabox_consecutive_failures', 'instabox_retry_after', 'instabox_last_failure_code')}, sort_keys=True))"
 
       - name: Run pytest suite

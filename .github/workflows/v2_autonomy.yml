@@ -31,7 +31,9 @@ jobs:
           python -m pip install "cryptography>=42"
 
       - name: Byte-compile the v2 package and tests
-        run: python -m compileall -q sask_v2 sensors sim_world compiler tests_v2
+        run: |
+          python -m compileall -q sask_v2 sensors sim_world compiler tests_v2
+          python -m py_compile solver_registry.py solver_factory.py branch_scheduler.py data_harvester.py training_pipeline.py telemetry_hooks.py
 
       - name: Run v2 selftest (discovers tests_v2)
         run: python -m sask_v2.selftest

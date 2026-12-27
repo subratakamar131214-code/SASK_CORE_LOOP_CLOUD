@@ -14,4 +14,11 @@ pytest>=8
 # nothing is also fine because crypto_audit.formal_verifier falls back to its
 # pure-Python state-machine checker when the solver is missing or broken.
 z3-solver>=4.12; python_version >= "3.8"
+# Free/open exact solvers and unit checking for solver_registry.py. Every
+# backend degrades gracefully when its optional package is missing.
+sympy>=1.12
+scipy>=1.11
+ortools>=9.8
+python-sat>=1.8
+pint>=0.23
 bandit>=1.7

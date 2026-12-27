@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "free_tier_only": true,
+  "gpu_training_allowed_in_ci": false,
+  "candidates": [
+    {
+      "id": "deterministic-symbolic-baseline",
+      "kind": "symbolic",
+      "params_m": 0,
+      "license": "in-repo",
+      "purpose": "zero-cost exact solver baseline"
+    },
+    {
+      "id": "tiny-open-slm-sft",
+      "kind": "slm",
+      "params_m": 500,
+      "license": "open",
+      "purpose": "offline SFT smoke candidate; no paid SDK"
+    },
+    {
+      "id": "tiny-open-slm-rlvr",
+      "kind": "slm",
+      "params_m": 500,
+      "license": "open",
+      "purpose": "RLVR adapter candidate with LoRA/DoRA trigger tracking"
+    }
+  ]
+}

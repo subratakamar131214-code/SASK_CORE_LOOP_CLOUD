@@ -1,0 +1,533 @@
+"""Unified solver/backend registry for SASK v2.0-autonomy.
+
+Every backend declares explicit logic, domain, trusted-base (TCB), and maturity
+metadata so incompatible logics and unaudited backends are never collapsed into
+a single boolean. Availability is probed with ``importlib.util.find_spec`` and
+``shutil.which`` only; nothing is auto-installed and no paid SDK is required.
+
+Outcome vocabulary (fixed, shared by all backends):
+    proved, disproved_with_counterexample, timeout, unknown_undecidable,
+    out_of_fragment
+
+Optional language adapters are strictly opt-in through environment flags:
+    ENABLE_RUST_BACKEND=0|1      Rust native bridge (maturity: stable)
+    ENABLE_RATTLE_ADAPTER=0|1    Rattle/AnTT research adapter (research_preview)
+    ENABLE_BLOOD_EXPERIMENTAL=0|1 Blood effect sandbox (experimental_pre_alpha)
+Rattle and Blood are never promoted to release or verification gates.
+"""
+
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import json
+import os
+import shutil
+from dataclasses import dataclass, field
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+
+OUTCOMES: Tuple[str, ...] = (
+    "proved",
+    "disproved_with_counterexample",
+    "timeout",
+    "unknown_undecidable",
+    "out_of_fragment",
+)
+MATURITY_TIERS: Tuple[str, ...] = ("stable", "research_preview", "experimental_pre_alpha")
+REQUIRED_METADATA: Tuple[str, ...] = (
+    "domain",
+    "variant",
+    "language_or_solver",
+    "logic_system",
+    "axioms",
+    "domain_assumptions",
+    "trusted_base",
+    "maturity_tier",
+    "outcome",
+)
+
+_STATUS_TO_OUTCOME: Dict[str, str] = {
+    "proved": "proved",
+    "sat": "proved",
+    "success": "proved",
+    "disproved": "disproved_with_counterexample",
+    "falsified": "disproved_with_counterexample",
+    "counterexample": "disproved_with_counterexample",
+    "unsat": "disproved_with_counterexample",
+    "timeout": "timeout",
+    "timeout_budget": "timeout",
+    "unknown": "unknown_undecidable",
+    "undecidable": "unknown_undecidable",
+    "skipped": "out_of_fragment",
+    "skipped_unavailable": "out_of_fragment",
+    "out_of_fragment": "out_of_fragment",
+    "unavailable": "out_of_fragment",
+}
+
+
+def outcome_from_status(status: Any) -> str:
+    """Map an engine status string to the fixed outcome vocabulary."""
+    return _STATUS_TO_OUTCOME.get(str(status or "").strip().lower(), "unknown_undecidable")
+
+
+def _flag(name: str) -> bool:
+    return str(os.environ.get(name, "0")).strip().lower() in ("1", "true", "yes", "on")
+
+
+def _has_module(name: str) -> bool:
+    try:
+        return importlib.util.find_spec(name) is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def _has_binary(*names: str) -> bool:
+    return any(shutil.which(name) for name in names)
+
+
+@dataclass
+class Backend:
+    """Declarative metadata for one solver or language backend."""
+
+    name: str
+    domain: List[str]
+    variant: List[str]
+    language_or_solver: str
+    logic_system: str
+    axioms: List[str]
+    domain_assumptions: List[str]
+    trusted_base: str
+    maturity_tier: str
+    outcome: List[str]
+    probe: Dict[str, Any] = field(default_factory=dict)
+    env_flag: Optional[str] = None
+    gate_eligible: bool = True
+    release_gate: bool = True
+    auto_install: bool = False
+    notes: str = ""
+
+    def is_available(self) -> bool:
+        if self.env_flag and not _flag(self.env_flag):
+            return False
+        kind = self.probe.get("kind")
+        if kind == "always":
+            return True
+        if kind == "module":
+            return _has_module(str(self.probe.get("value", "")))
+        if kind == "binary":
+            names = self.probe.get("value") or []
+            if isinstance(names, str):
+                names = [names]
+            return _has_binary(*[str(n) for n in names])
+        if kind == "module_or_binary":
+            names = self.probe.get("value") or []
+            if isinstance(names, str):
+                names = [names]
+            return any(_has_module(str(n)) for n in names) or _has_binary(
+                *[str(n) for n in names]
+            )
+        return False
+
+    def to_dict(self) -> Dict[str, Any]:
+        payload = {
+            "name": self.name,
+            "domain": list(self.domain),
+            "variant": list(self.variant),
+            "language_or_solver": self.language_or_solver,
+            "logic_system": self.logic_system,
+            "axioms": list(self.axioms),
+            "domain_assumptions": list(self.domain_assumptions),
+            "trusted_base": self.trusted_base,
+            "maturity_tier": self.maturity_tier,
+            "outcome": list(self.outcome),
+            "env_flag": self.env_flag,
+            "flag_value": (
+                str(os.environ.get(self.env_flag, "0")).strip().lower()
+                if self.env_flag
+                else None
+            ),
+            "available": bool(self.is_available()),
+            "gate_eligible": bool(self.gate_eligible),
+            "release_gate": bool(self.release_gate),
+            "auto_install": bool(self.auto_install),
+            "notes": self.notes,
+        }
+        return payload
+
+
+def _builtin_backends() -> List[Backend]:
+    stable_outcomes = list(OUTCOMES)
+    return [
+        Backend(
+            name="stdlib_exact",
+            domain=["arithmetic", "rationals", "units"],
+            variant=["exact_fraction", "exact_decimal", "unit_check"],
+            language_or_solver="Python stdlib fractions/decimal",
+            logic_system="quantifier-free exact arithmetic over Q",
+            axioms=["classical_logic", "field_axioms_Q", "ordering_axioms_Q"],
+            domain_assumptions=["finite rational expressions", "no transcendental identities"],
+            trusted_base="CPython fractions + decimal (standard library)",
+            maturity_tier="stable",
+            outcome=stable_outcomes,
+            probe={"kind": "always"},
+            notes="Always available fallback for exact rational arithmetic.",
+        ),
+        Backend(
+            name="z3-solver",
+            domain=["logic", "arithmetic", "bitvector"],
+            variant=["smt_lia", "smt_bv", "smt_lra"],
+            language_or_solver="Python API to Z3 (SMT-LIB2)",
+            logic_system="SMT-LIB2: first-order logic modulo theories",
+            axioms=["classical_logic", "theory_of_integers", "theory_of_bitvectors"],
+            domain_assumptions=["fixed-width bitvectors", "uninterpreted functions"],
+            trusted_base="z3-solver external SMT kernel (unaudited binary)",
+            maturity_tier="stable",
+            outcome=stable_outcomes,
+            probe={"kind": "module", "value": "z3"},
+        ),
+        Backend(
+            name="python-sat",
+            domain=["logic", "boolean"],
+            variant=["cnf_sat"],
+            language_or_solver="PySAT (python-sat)",
+            logic_system="propositional CNF",
+            axioms=["classical_propositional_logic"],
+            domain_assumptions=["finite clauses", "explicit variable mapping"],
+            trusted_base="python-sat external SAT solver (unaudited binary)",
+            maturity_tier="stable",
+            outcome=stable_outcomes,
+            probe={"kind": "module", "value": "pysat"},
+        ),
+        Backend(
+            name="ortools",
+            domain=["constraint", "optimization"],
+            variant=["cp_sat", "integer_linear"],
+            language_or_solver="Google OR-Tools (CP-SAT / linear solver)",
+            logic_system="finite-domain constraints + integer linear arithmetic",
+            axioms=["classical_logic", "integer_linear_arithmetic"],
+            domain_assumptions=["bounded integer domains", "model-level only"],
+            trusted_base="ortools external solver (unaudited binary)",
+            maturity_tier="stable",
+            outcome=stable_outcomes,
+            probe={"kind": "module", "value": "ortools"},
+        ),
+        Backend(
+            name="sympy",
+            domain=["algebra", "calculus"],
+            variant=["exact_symbolic"],
+            language_or_solver="SymPy",
+            logic_system="exact symbolic algebra / term rewriting",
+            axioms=["field_axioms", "algebraic_identities"],
+            domain_assumptions=["exact rational/symbolic inputs", "no numeric tolerance unless requested"],
+            trusted_base="sympy external symbolic library",
+            maturity_tier="stable",
+            outcome=stable_outcomes,
+            probe={"kind": "module", "value": "sympy"},
+        ),
+        Backend(
+            name="egraph_engine",
+            domain=["rewriting", "algebra"],
+            variant=["equivalence_saturation"],
+            language_or_solver="Python in-repo egraph_engine.py",
+            logic_system="equational logic with congruence closure",
+            axioms=["reflexivity", "symmetry", "transitivity", "congruence"],
+            domain_assumptions=["bounded atom count and saturation budget", "numeric witness check"],
+            trusted_base="in-repo egraph_engine.py + numeric witness verifier",
+            maturity_tier="stable",
+            outcome=stable_outcomes,
+            probe={"kind": "always"},
+        ),
+        Backend(
+            name="pint",
+            domain=["units", "dimensional_analysis"],
+            variant=["unit_check"],
+            language_or_solver="pint",
+            logic_system="dimensional algebra (model-level units)",
+            axioms=["multiplicative unit algebra"],
+            domain_assumptions=["model-level only", "no physical validation claim"],
+            trusted_base="pint external units library",
+            maturity_tier="stable",
+            outcome=["proved", "disproved_with_counterexample", "out_of_fragment"],
+            probe={"kind": "module", "value": "pint"},
+        ),
+        Backend(
+            name="lean4",
+            domain=["proof"],
+            variant=["dependent_type_theory"],
+            language_or_solver="Lean 4",
+            logic_system="Calculus of Inductive Constructions",
+            axioms=["axiom_of_choice (optional)", "propext", "Quot.sound"],
+            domain_assumptions=["exported fragment only", "external kernel checked"],
+            trusted_base="Lean 4 kernel (external, version-dependent)",
+            maturity_tier="research_preview",
+            outcome=["proved", "timeout", "out_of_fragment"],
+            probe={"kind": "binary", "value": ["lean"]},
+        ),
+        Backend(
+            name="coq",
+            domain=["proof"],
+            variant=["dependent_type_theory"],
+            language_or_solver="Coq",
+            logic_system="Calculus of Inductive Constructions",
+            axioms=["Coq.Init.Logic classical axioms optional"],
+            domain_assumptions=["exported fragment only", "external kernel checked"],
+            trusted_base="Coq kernel (external, version-dependent)",
+            maturity_tier="research_preview",
+            outcome=["proved", "timeout", "out_of_fragment"],
+            probe={"kind": "binary", "value": ["coqc"]},
+        ),
+        Backend(
+            name="isabelle",
+            domain=["proof"],
+            variant=["higher_order_logic"],
+            language_or_solver="Isabelle/HOL",
+            logic_system="Isabelle/HOL (simple type theory)",
+            axioms=["HOL axioms", "classical logic"],
+            domain_assumptions=["exported fragment only", "external kernel checked"],
+            trusted_base="Isabelle/Pure kernel (external, version-dependent)",
+            maturity_tier="research_preview",
+            outcome=["proved", "timeout", "out_of_fragment"],
+            probe={"kind": "binary", "value": ["isabelle"]},
+        ),
+        Backend(
+            name="rust_backend",
+            domain=["systems", "solver_bridge"],
+            variant=["native_deterministic"],
+            language_or_solver="Rust (cargo/rustc)",
+            logic_system="native deterministic computation",
+            axioms=["none beyond Rust semantics"],
+            domain_assumptions=["x86_64/Linux runner model", "cached cargo build"],
+            trusted_base="rustc/cargo toolchain (external)",
+            maturity_tier="stable",
+            outcome=stable_outcomes,
+            env_flag="ENABLE_RUST_BACKEND",
+            probe={"kind": "binary", "value": ["cargo", "rustc"]},
+            notes="Optional native systems/solver-bridge target; gated by ENABLE_RUST_BACKEND=1.",
+        ),
+        Backend(
+            name="rattle_adapter",
+            domain=["contracts", "anTT"],
+            variant=["research_contract"],
+            language_or_solver="Rattle (AnTT research adapter)",
+            logic_system="AnTT contract logic (research)",
+            axioms=["AnTT contract axioms (unaudited)"],
+            domain_assumptions=[
+                "x86_64/Linux model assumptions",
+                "unverified FFI and resource limits",
+            ],
+            trusted_base="Rattle unmaintained/unaudited research adapter (TCB unverified)",
+            maturity_tier="research_preview",
+            outcome=stable_outcomes,
+            env_flag="ENABLE_RATTLE_ADAPTER",
+            probe={"kind": "module_or_binary", "value": ["rattle"]},
+            gate_eligible=False,
+            release_gate=False,
+            auto_install=False,
+            notes="Research-only; never auto-installed or promoted to release gates.",
+        ),
+        Backend(
+            name="blood_experimental",
+            domain=["effects", "model_checking"],
+            variant=["experimental_sandbox"],
+            language_or_solver="Blood (pre-alpha effect sandbox)",
+            logic_system="effect/model-checking calculus (quarantined)",
+            axioms=["pre-alpha effect semantics (unaudited)"],
+            domain_assumptions=[
+                "isolated cache/workspace boundary",
+                "resource limits unverified",
+                "excluded from verify.py and promotion gates",
+            ],
+            trusted_base="Blood pre-alpha sandbox (quarantined, unaudited)",
+            maturity_tier="experimental_pre_alpha",
+            outcome=stable_outcomes,
+            env_flag="ENABLE_BLOOD_EXPERIMENTAL",
+            probe={"kind": "module_or_binary", "value": ["blood"]},
+            gate_eligible=False,
+            release_gate=False,
+            auto_install=False,
+            notes="Strictly gated quarantined adapter; excluded from required checks.",
+        ),
+    ]
+
+
+_CUSTOM_BACKENDS: Dict[str, Dict[str, Any]] = {}
+
+
+def validate_backend_metadata(entry: Mapping[str, Any]) -> List[str]:
+    """Return a list of missing/invalid metadata fields for a backend entry."""
+    problems: List[str] = []
+    for key in REQUIRED_METADATA:
+        if key not in entry or entry[key] in (None, "", []):
+            problems.append(f"missing:{key}")
+    tier = entry.get("maturity_tier")
+    if tier is not None and tier not in MATURITY_TIERS:
+        problems.append(f"invalid_maturity_tier:{tier}")
+    outcomes = entry.get("outcome")
+    if isinstance(outcomes, str):
+        outcomes = [outcomes]
+    if isinstance(outcomes, (list, tuple)):
+        bad = [item for item in outcomes if item not in OUTCOMES]
+        if bad:
+            problems.append(f"invalid_outcome:{','.join(str(b) for b in bad)}")
+    return problems
+
+
+def register_custom_backend(entry: Mapping[str, Any]) -> Tuple[bool, List[str]]:
+    """Register an in-memory custom backend after metadata validation."""
+    payload = dict(entry)
+    name = str(payload.get("name") or "").strip()
+    if not name:
+        return False, ["missing:name"]
+    for key in ("domain", "variant", "axioms", "domain_assumptions", "outcome"):
+        value = payload.get(key)
+        if isinstance(value, str):
+            payload[key] = [value]
+    problems = validate_backend_metadata(payload)
+    if problems:
+        return False, problems
+    payload.setdefault("release_gate", False)
+    payload.setdefault("auto_install", False)
+    payload.setdefault("gate_eligible", True)
+    _CUSTOM_BACKENDS[name] = payload
+    return True, []
+
+
+def clear_custom_backends() -> None:
+    _CUSTOM_BACKENDS.clear()
+
+
+def all_backends() -> List[Backend]:
+    return _builtin_backends()
+
+
+def registry_entries(*, include_custom: bool = True) -> List[Dict[str, Any]]:
+    entries = [backend.to_dict() for backend in all_backends()]
+    if include_custom:
+        for name, payload in sorted(_CUSTOM_BACKENDS.items()):
+            item = dict(payload)
+            item.setdefault("name", name)
+            item.setdefault("available", True)
+            item.setdefault("gate_eligible", True)
+            item.setdefault("release_gate", False)
+            item.setdefault("auto_install", False)
+            item.setdefault("env_flag", None)
+            item.setdefault("flag_value", None)
+            entries.append(item)
+    return entries
+
+
+def get_backend(name: str) -> Optional[Dict[str, Any]]:
+    target = str(name).strip().lower()
+    for entry in registry_entries():
+        if str(entry.get("name", "")).strip().lower() == target:
+            return entry
+    return None
+
+
+def available_backends(*, gate_eligible_only: bool = False) -> List[str]:
+    names: List[str] = []
+    for entry in registry_entries():
+        if not entry.get("available"):
+            continue
+        if gate_eligible_only and not entry.get("gate_eligible", True):
+            continue
+        names.append(str(entry.get("name")))
+    return names
+
+
+def is_promotable(name: str) -> bool:
+    entry = get_backend(name)
+    if entry is None:
+        return False
+    if not entry.get("available"):
+        return False
+    if not entry.get("gate_eligible", True):
+        return False
+    if str(entry.get("maturity_tier")) == "experimental_pre_alpha":
+        return False
+    return True
+
+
+def coverage_pairs() -> List[Tuple[str, str]]:
+    pairs: List[Tuple[str, str]] = []
+    for entry in registry_entries():
+        if not entry.get("available"):
+            continue
+        if not entry.get("gate_eligible", True):
+            continue
+        for domain in entry.get("domain") or []:
+            for variant in entry.get("variant") or []:
+                pair = (str(domain), str(variant))
+                if pair not in pairs:
+                    pairs.append(pair)
+    return pairs
+
+
+def required_pairs() -> List[Tuple[str, str]]:
+    pairs: List[Tuple[str, str]] = []
+    for entry in registry_entries():
+        for domain in entry.get("domain") or []:
+            for variant in entry.get("variant") or []:
+                pair = (str(domain), str(variant))
+                if pair not in pairs:
+                    pairs.append(pair)
+    return pairs
+
+
+def snapshot() -> Dict[str, Any]:
+    entries = registry_entries()
+    problems: Dict[str, List[str]] = {}
+    for entry in entries:
+        issues = validate_backend_metadata(entry)
+        if issues:
+            problems[str(entry.get("name"))] = issues
+    covered = coverage_pairs()
+    required = required_pairs()
+    return {
+        "version": 1,
+        "outcomes": list(OUTCOMES),
+        "maturity_tiers": list(MATURITY_TIERS),
+        "backends": entries,
+        "available": available_backends(),
+        "gate_eligible_available": available_backends(gate_eligible_only=True),
+        "metadata_valid": not problems,
+        "metadata_problems": problems,
+        "domain_variant_coverage": {
+            "covered": [list(pair) for pair in covered],
+            "required": [list(pair) for pair in required],
+            "ratio": round(len(covered) / len(required), 4) if required else 0.0,
+        },
+        "fragment_coverage": {
+            "outcome_vocabulary": list(OUTCOMES),
+            "backends_by_outcome": {
+                outcome: [
+                    str(e.get("name"))
+                    for e in entries
+                    if outcome in (e.get("outcome") or [])
+                ]
+                for outcome in OUTCOMES
+            },
+        },
+    }
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    parser = argparse.ArgumentParser(description="SASK solver/backend registry")
+    parser.add_argument("--json", action="store_true", help="print JSON snapshot")
+    parser.add_argument("--check", action="store_true", help="exit 1 if metadata invalid")
+    args = parser.parse_args(list(argv) if argv is not None else None)
+    snap = snapshot()
+    if args.json or not args.check:
+        print(json.dumps(snap, indent=2, sort_keys=True))
+    else:
+        print(
+            f"backends={len(snap['backends'])} available={len(snap['available'])} "
+            f"metadata_valid={snap['metadata_valid']}"
+        )
+    if args.check and not snap["metadata_valid"]:
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

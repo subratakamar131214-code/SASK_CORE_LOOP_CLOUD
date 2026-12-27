@@ -1,0 +1,50 @@
+{
+  "version": 1,
+  "holdout_excluded": true,
+  "variants": {
+    "sft": {
+      "description": "Supervised fine-tuning on verified harvested outcomes",
+      "outcomes": [
+        "proved",
+        "disproved_with_counterexample"
+      ],
+      "format": "instruction_response",
+      "maturity_tier": "stable"
+    },
+    "preference": {
+      "description": "Preference pairs: proved > disproved > unknown",
+      "preferred": [
+        "proved"
+      ],
+      "rejected": [
+        "disproved_with_counterexample",
+        "unknown_undecidable",
+        "timeout"
+      ],
+      "format": "chosen_rejected",
+      "maturity_tier": "stable"
+    },
+    "rlvr": {
+      "description": "Verifiable rewards with explicit unknown/timeout/TCB penalties",
+      "rewards": {
+        "proved": 1.0,
+        "disproved_with_counterexample": 0.5,
+        "timeout": -0.5,
+        "unknown_undecidable": -0.5,
+        "out_of_fragment": -0.25
+      },
+      "tcb_penalty": -1.0,
+      "format": "verifiable_reward",
+      "maturity_tier": "stable"
+    }
+  },
+  "adapter_trigger": {
+    "threshold_samples": 32,
+    "default_type": "lora",
+    "allowed_types": [
+      "lora",
+      "dora",
+      "none"
+    ]
+  }
+}
