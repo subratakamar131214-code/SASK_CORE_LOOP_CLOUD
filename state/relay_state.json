@@ -1,5 +1,5 @@
 {
-  "active_runner": "github_actions",
+  "active_runner": "instabox",
   "checkpoints": [
     {
       "at": "2026-12-27T12:57:32Z",
@@ -405,7 +405,7 @@
   "cooldown_until": null,
   "cycle_count": 2550,
   "fence_line_count": 0,
-  "handoff_reason": "instabox_shift_cap_reached",
+  "handoff_reason": "lease_expired_takeover",
   "history": [
     {
       "at": "2026-12-26T09:48:52Z",
@@ -469,6 +469,13 @@
       "from": "instabox",
       "reason": "instabox_shift_cap_reached",
       "to": "github_actions"
+    },
+    {
+      "at": "2026-12-27T16:56:12Z",
+      "event": "handoff",
+      "from": "github_actions",
+      "reason": "lease_expired_takeover",
+      "to": "instabox"
     }
   ],
   "instabox_circuit_backoff_seconds": 0,
@@ -478,13 +485,13 @@
   "instabox_last_failure_code": null,
   "instabox_retry_after": null,
   "last_checkpoint_at": "2026-12-27T16:03:57Z",
-  "last_commit": "7bf34d7f09140f39a5db2b9babfb4298b33d3287",
+  "last_commit": "fcd238f92192a7a042f67cba130913545338e243",
   "last_cooldown_reason": null,
   "last_recovery_gap_recorded_for": "2026-12-27T03:32:24Z",
-  "lease_expires_at": "2026-12-27T16:18:58Z",
+  "lease_expires_at": "2026-12-27T17:11:12Z",
   "schema_version": 1,
-  "shift_ends_at": "2026-12-27T21:33:58Z",
-  "shift_started_at": "2026-12-27T16:03:58Z",
+  "shift_ends_at": "2026-12-28T00:26:12Z",
+  "shift_started_at": "2026-12-27T16:56:12Z",
   "telemetry_line_count": 33138,
-  "updated_at": "2026-12-27T16:03:58Z"
+  "updated_at": "2026-12-27T16:56:13Z"
 }
