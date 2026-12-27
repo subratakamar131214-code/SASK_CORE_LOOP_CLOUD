@@ -8,6 +8,7 @@ files fall back to zero/empty defaults so old deployments keep working.
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -45,6 +46,34 @@ def _read_json(path: Path) -> Dict[str, Any]:
     return {}
 
 
+def peak_rss_mb() -> Optional[float]:
+    """Peak resident set size in MB.
+
+    Uses ``resource.getrusage(RUSAGE_SELF).ru_maxrss`` on Linux/macOS and falls
+    back to the current-RSS reader in ``cycle_telemetry`` (``/proc/self/status``
+    or Win32 ``GetProcessMemoryInfo``). Returns ``None`` when unmeasurable.
+    """
+    try:
+        import resource
+
+        usage = float(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
+        if usage > 0:
+            if sys.platform == "darwin":
+                return round(usage / (1024.0 * 1024.0), 3)
+            return round(usage / 1024.0, 3)
+    except Exception:
+        pass
+    try:
+        from cycle_telemetry import _rss_mb
+
+        current = _rss_mb()
+        if current is not None:
+            return round(float(current), 3)
+    except Exception:
+        pass
+    return None
+
+
 def collect_extended_telemetry(
     repo_root: Optional[Path | str] = None,
     *,
@@ -63,6 +92,9 @@ def collect_extended_telemetry(
     harvest_index = _read_json(root / "data" / "harvested" / "index.json")
     harvest_totals = harvest_index.get("totals") if isinstance(harvest_index.get("totals"), dict) else {}
     trigger_state = _read_json(root / "state" / "adapter_trigger_state.json")
+    measured_peak = (
+        round(float(rss_mb_peak), 3) if rss_mb_peak is not None else peak_rss_mb()
+    )
 
     return {
         "tools_used": tools_used,
@@ -79,7 +111,7 @@ def collect_extended_telemetry(
         "rlvr_samples_logged": int(trigger_state.get("rlvr_samples_logged", 0) or 0),
         "adapter_trigger_ready": bool(trigger_state.get("adapter_trigger_ready", False)),
         "adapter_type_queued": str(trigger_state.get("adapter_type_queued", "none") or "none"),
-        "rss_mb_peak": round(float(rss_mb_peak), 3) if rss_mb_peak is not None else None,
+        "rss_mb_peak": measured_peak,
         "solver_gaps_detected": len(gaps),
     }
 

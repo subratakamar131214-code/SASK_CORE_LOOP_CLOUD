@@ -77,6 +77,15 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def _peak_rss_mb() -> Optional[float]:
+    try:
+        from telemetry_hooks import peak_rss_mb
+
+        return peak_rss_mb()
+    except Exception:
+        return None
+
+
 def _merge_config(overrides: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
     config = {
         "max_workers": DEFAULT_CONFIG["max_workers"],
@@ -422,6 +431,7 @@ class BranchScheduler:
         run = {
             "started_at": _utc_now(),
             "elapsed_seconds": None,
+            "rss_mb_peak": _peak_rss_mb(),
             "selected": len(selected),
             "workers": workers,
             "promoted": [],
@@ -463,6 +473,15 @@ class BranchScheduler:
                 run["pruned"].append(entry)
                 totals["branches_pruned"] += 1
                 held.pop(candidate["key"], None)
+        # Bound the held-branch ring buffer so memory and state stay bounded.
+        max_held = max(1, int(self.config["max_branches"]))
+        if len(held) > max_held:
+            oldest = sorted(
+                held.items(), key=lambda pair: str(pair[1].get("updated_at") or "")
+            )
+            for key, _entry in oldest[: len(held) - max_held]:
+                held.pop(key, None)
+                totals["branches_archived"] = int(totals.get("branches_archived", 0)) + 1
         # Keep totals delta visible for this run.
         run["branches_pruned"] = sum(1 for item in run["pruned"])
         run["counterexamples_repaired"] = sum(
@@ -476,6 +495,7 @@ class BranchScheduler:
             if result.get("axiom_violation") or str(result.get("status", "")).lower() == "axiom_violation"
         )
         run["elapsed_seconds"] = round(time.monotonic() - started, 4)
+        run["rss_mb_peak"] = _peak_rss_mb()
         state["last_run"] = run
         self._save_state(state, dry_run=dry_run)
         return {"run": run, "totals": dict(totals), "held_count": len(held), "dry_run": dry_run}
@@ -545,6 +565,7 @@ class BranchScheduler:
             held.pop(key, None)
         run = {
             "at": _utc_now(),
+            "rss_mb_peak": _peak_rss_mb(),
             "rescued": rescued,
             "pruned": pruned,
             "archived": archived,

@@ -22,27 +22,236 @@
     "max_memory_mb": 512.0,
     "max_workers": 2
   },
+  "last_lookahead": {
+    "archived": [],
+    "at": "2026-12-27T11:28:14.990412+00:00",
+    "branches_archived": 0,
+    "branches_pruned": 0,
+    "branches_rescued_lookahead": 1,
+    "pruned": [],
+    "rescued": [
+      {
+        "features": {
+          "backend": "stdlib_exact",
+          "constraint_tightness": "medium",
+          "cost_tier": "low",
+          "domain": "rationals",
+          "rewrite_strategy": "canonical",
+          "variant": "unit_check"
+        },
+        "gate": {
+          "checks": {
+            "devil_advocate": true,
+            "egraph": true,
+            "verify": true
+          },
+          "promoted": true,
+          "reason": "ok"
+        },
+        "key": "rationals|unit_check|stdlib_exact|repair|6"
+      }
+    ],
+    "rss_mb_peak": 23.566,
+    "still_held": []
+  },
   "last_run": {
     "axiom_violations": 0,
-    "branches_pruned": 0,
+    "branches_pruned": 1,
     "branches_rescued_lookahead": 0,
     "counterexamples_repaired": 0,
-    "elapsed_seconds": 0.0,
-    "held": [],
-    "promoted": [],
-    "pruned": [],
-    "selected": 0,
-    "started_at": "2026-12-27T10:41:58.990399+00:00",
+    "elapsed_seconds": 0.297,
+    "held": [
+      {
+        "attempts": [
+          {
+            "at": "2026-12-27T11:28:14.896029+00:00",
+            "reason": "needs_repair",
+            "status": "narrow"
+          }
+        ],
+        "features": {
+          "backend": "stdlib_exact",
+          "constraint_tightness": "medium",
+          "cost_tier": "low",
+          "domain": "rationals",
+          "rewrite_strategy": "canonical",
+          "variant": "unit_check"
+        },
+        "key": "rationals|unit_check|stdlib_exact|repair|6",
+        "last_result": {
+          "reason": "needs_repair"
+        },
+        "payload": {
+          "a": 6,
+          "b": -12,
+          "domain": "rationals",
+          "mode": "repair",
+          "variant": "unit_check"
+        },
+        "remaining_steps": 2,
+        "status": "held",
+        "updated_at": "2026-12-27T11:28:14.896029+00:00"
+      }
+    ],
+    "promoted": [
+      {
+        "features": {
+          "backend": "stdlib_exact",
+          "constraint_tightness": "medium",
+          "cost_tier": "low",
+          "domain": "arithmetic",
+          "rewrite_strategy": "canonical",
+          "variant": "exact_fraction"
+        },
+        "key": "arithmetic|exact_fraction|stdlib_exact|exact|1",
+        "last_result": {
+          "gate": {
+            "checks": {
+              "devil_advocate": true,
+              "egraph": true,
+              "verify": true
+            },
+            "promoted": true,
+            "reason": "ok"
+          }
+        },
+        "payload": {
+          "a": 1,
+          "b": -2,
+          "domain": "arithmetic",
+          "mode": "exact",
+          "variant": "exact_fraction"
+        },
+        "updated_at": "2026-12-27T11:28:14.722051+00:00"
+      },
+      {
+        "features": {
+          "backend": "stdlib_exact",
+          "constraint_tightness": "medium",
+          "cost_tier": "low",
+          "domain": "rationals",
+          "rewrite_strategy": "canonical",
+          "variant": "exact_fraction"
+        },
+        "key": "rationals|exact_fraction|stdlib_exact|exact|4",
+        "last_result": {
+          "gate": {
+            "checks": {
+              "devil_advocate": true,
+              "egraph": true,
+              "verify": true
+            },
+            "promoted": true,
+            "reason": "ok"
+          }
+        },
+        "payload": {
+          "a": 4,
+          "b": -8,
+          "domain": "rationals",
+          "mode": "exact",
+          "variant": "exact_fraction"
+        },
+        "updated_at": "2026-12-27T11:28:14.787650+00:00"
+      },
+      {
+        "features": {
+          "backend": "stdlib_exact",
+          "constraint_tightness": "medium",
+          "cost_tier": "low",
+          "domain": "arithmetic",
+          "rewrite_strategy": "canonical",
+          "variant": "exact_decimal"
+        },
+        "key": "arithmetic|exact_decimal|stdlib_exact|exact|2",
+        "last_result": {
+          "gate": {
+            "checks": {
+              "devil_advocate": true,
+              "egraph": true,
+              "verify": true
+            },
+            "promoted": true,
+            "reason": "ok"
+          }
+        },
+        "payload": {
+          "a": 2,
+          "b": -4,
+          "domain": "arithmetic",
+          "mode": "exact",
+          "variant": "exact_decimal"
+        },
+        "updated_at": "2026-12-27T11:28:14.848098+00:00"
+      },
+      {
+        "features": {
+          "backend": "stdlib_exact",
+          "constraint_tightness": "medium",
+          "cost_tier": "low",
+          "domain": "rationals",
+          "rewrite_strategy": "canonical",
+          "variant": "exact_decimal"
+        },
+        "key": "rationals|exact_decimal|stdlib_exact|exact|5",
+        "last_result": {
+          "gate": {
+            "checks": {
+              "devil_advocate": true,
+              "egraph": true,
+              "verify": true
+            },
+            "promoted": true,
+            "reason": "ok"
+          }
+        },
+        "payload": {
+          "a": 5,
+          "b": -10,
+          "domain": "rationals",
+          "mode": "exact",
+          "variant": "exact_decimal"
+        },
+        "updated_at": "2026-12-27T11:28:14.896029+00:00"
+      }
+    ],
+    "pruned": [
+      {
+        "features": {
+          "backend": "stdlib_exact",
+          "constraint_tightness": "medium",
+          "cost_tier": "low",
+          "domain": "arithmetic",
+          "rewrite_strategy": "canonical",
+          "variant": "unit_check"
+        },
+        "key": "arithmetic|unit_check|stdlib_exact|refute|3",
+        "last_result": {
+          "reason": "contradiction"
+        },
+        "payload": {
+          "a": 3,
+          "b": -6,
+          "domain": "arithmetic",
+          "mode": "refute",
+          "variant": "unit_check"
+        },
+        "updated_at": "2026-12-27T11:28:14.848098+00:00"
+      }
+    ],
+    "rss_mb_peak": 23.414,
+    "selected": 6,
+    "started_at": "2026-12-27T11:28:14.622861+00:00",
     "workers": 2
   },
   "totals": {
     "axiom_violations": 0,
     "branches_archived": 0,
-    "branches_pruned": 0,
-    "branches_rescued_lookahead": 0,
-    "counterexamples_repaired": 0,
-    "promoted": 0
+    "branches_pruned": 1,
+    "branches_rescued_lookahead": 1,
+    "counterexamples_repaired": 1,
+    "promoted": 5
   },
-  "updated_at": "2026-12-27T10:41:58.990399+00:00",
+  "updated_at": "2026-12-27T11:28:14.992435+00:00",
   "version": 1
 }

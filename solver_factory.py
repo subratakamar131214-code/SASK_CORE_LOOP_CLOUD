@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -42,6 +43,133 @@ SYNTHESIZABLE_PAIRS = frozenset(
         ("algebra", "linear_q"),
     }
 )
+# Offline pip package that enables a declared module backend.
+BACKEND_PACKAGE_HINTS: Dict[str, str] = {
+    "z3-solver": "z3-solver",
+    "sympy": "sympy",
+    "python-sat": "python-sat",
+    "ortools": "ortools",
+    "pint": "pint",
+}
+BACKEND_TOOLCHAIN_HINTS: Dict[str, str] = {
+    "lean4": "lean",
+    "coq": "coqc",
+    "isabelle": "isabelle",
+}
+DIAGNOSTIC_FIELDS: Tuple[str, ...] = (
+    "backend",
+    "root_cause",
+    "remediation",
+    "actionable",
+    "maturity_tier",
+)
+
+
+def classify_gap(
+    domain: str,
+    variant: str,
+    registry_snapshot: Optional[Mapping[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Explain why ``(domain, variant)`` is uncovered and how to fix it."""
+    snap = dict(registry_snapshot or solver_registry.snapshot())
+    if not isinstance(snap.get("backends"), list):
+        # Minimal snapshots (coverage only) keep the legacy synthesizable path.
+        return {
+            "backend": None,
+            "root_cause": "uncovered_pair",
+            "remediation": "re-run registry coverage after backend availability changes",
+            "actionable": True,
+            "maturity_tier": None,
+        }
+    candidates = [
+        entry
+        for entry in snap.get("backends") or []
+        if domain in (entry.get("domain") or []) and variant in (entry.get("variant") or [])
+    ]
+    if not candidates:
+        return {
+            "backend": None,
+            "root_cause": "no_declared_backend",
+            "remediation": "declare a backend for this domain/variant or drop it from required coverage",
+            "actionable": False,
+            "maturity_tier": None,
+        }
+    # Prefer gate-eligible backends when several declare the pair.
+    candidates.sort(key=lambda entry: (not bool(entry.get("gate_eligible", True)), str(entry.get("name"))))
+    entry = candidates[0]
+    name = str(entry.get("name") or "unknown")
+    tier = str(entry.get("maturity_tier") or "stable")
+    gate_eligible = bool(entry.get("gate_eligible", True))
+    env_flag = entry.get("env_flag")
+    flag_value = str(entry.get("flag_value") or os.environ.get(str(env_flag or ""), "0")).strip().lower()
+    if not gate_eligible:
+        return {
+            "backend": name,
+            "root_cause": "quarantined_non_gate_eligible_backend",
+            "remediation": "none: quarantined adapter is excluded from coverage and promotion gates by design",
+            "actionable": False,
+            "maturity_tier": tier,
+        }
+    if env_flag and flag_value not in ("1", "true", "yes", "on"):
+        return {
+            "backend": name,
+            "root_cause": f"flag_disabled:{env_flag}",
+            "remediation": f"set {env_flag}=1 and install the backend toolchain",
+            "actionable": True,
+            "maturity_tier": tier,
+        }
+    probe = entry.get("probe") if isinstance(entry.get("probe"), Mapping) else {}
+    probe_kind = str(probe.get("kind") or "")
+    if not entry.get("available"):
+        if name in BACKEND_PACKAGE_HINTS:
+            pkg = BACKEND_PACKAGE_HINTS[name]
+            return {
+                "backend": name,
+                "root_cause": f"optional_package_missing:{pkg}",
+                "remediation": f"pip install {pkg}",
+                "actionable": True,
+                "maturity_tier": tier,
+            }
+        if name in BACKEND_TOOLCHAIN_HINTS:
+            tool = BACKEND_TOOLCHAIN_HINTS[name]
+            return {
+                "backend": name,
+                "root_cause": f"external_toolchain_missing:{tool}",
+                "remediation": f"install {tool} (not auto-installed)",
+                "actionable": True,
+                "maturity_tier": tier,
+            }
+        if probe_kind == "module" and probe.get("value") in BACKEND_PACKAGE_HINTS:
+            pkg = BACKEND_PACKAGE_HINTS[str(probe.get("value"))]
+            return {
+                "backend": name,
+                "root_cause": f"optional_package_missing:{pkg}",
+                "remediation": f"pip install {pkg}",
+                "actionable": True,
+                "maturity_tier": tier,
+            }
+        if probe_kind in ("binary", "module_or_binary"):
+            return {
+                "backend": name,
+                "root_cause": "external_toolchain_missing",
+                "remediation": f"install the external toolchain for {name} (not auto-installed)",
+                "actionable": True,
+                "maturity_tier": tier,
+            }
+        return {
+            "backend": name,
+            "root_cause": "backend_unavailable",
+            "remediation": f"make backend {name} available",
+            "actionable": True,
+            "maturity_tier": tier,
+        }
+    return {
+        "backend": name,
+        "root_cause": "uncovered_pair",
+        "remediation": "re-run registry coverage after backend availability changes",
+        "actionable": True,
+        "maturity_tier": tier,
+    }
 
 
 def _utc_now() -> str:
@@ -104,14 +232,18 @@ def record_gaps(
         reason = str(raw.get("reason") or "uncovered")
         key = f"{domain}|{variant}"
         stamp = _utc_now()
+        diagnostics = {
+            field: raw[field] for field in DIAGNOSTIC_FIELDS if field in raw
+        }
         if key in existing:
             existing[key]["detections"] = int(existing[key].get("detections", 1)) + 1
             existing[key]["last_seen"] = stamp
             existing[key]["reason"] = reason
+            existing[key].update(diagnostics)
             if raw.get("synthesized"):
                 existing[key]["synthesized"] = True
         else:
-            existing[key] = {
+            entry = {
                 "key": key,
                 "domain": domain,
                 "variant": variant,
@@ -121,6 +253,8 @@ def record_gaps(
                 "last_seen": stamp,
                 "synthesized": bool(raw.get("synthesized", False)),
             }
+            entry.update(diagnostics)
+            existing[key] = entry
             added += 1
     ordered = sorted(
         existing.values(),
@@ -150,18 +284,36 @@ def detect_gaps(
     snap = dict(registry_snapshot or solver_registry.snapshot())
     covered = {tuple(pair) for pair in snap.get("domain_variant_coverage", {}).get("covered", [])}
     required = [tuple(pair) for pair in snap.get("domain_variant_coverage", {}).get("required", [])]
-    gaps = [
-        {"domain": domain, "variant": variant, "reason": "uncovered_pair"}
-        for domain, variant in required
-        if (domain, variant) not in covered
-    ]
+    gaps = []
+    for domain, variant in required:
+        if (domain, variant) in covered:
+            continue
+        diagnostic = classify_gap(domain, variant, snap)
+        gaps.append(
+            {
+                "domain": domain,
+                "variant": variant,
+                "reason": diagnostic["root_cause"],
+                **diagnostic,
+            }
+        )
     synthesized: List[Dict[str, Any]] = []
     if gaps and synthesize:
         for gap in gaps:
             pair = (str(gap["domain"]), str(gap["variant"]))
+            if not gap.get("actionable", True):
+                gap["synthesized"] = False
+                continue
             if pair not in SYNTHESIZABLE_PAIRS:
                 gap["synthesized"] = False
-                gap["reason"] = "uncovered_pair_not_symbolically_synthesizable"
+                if str(gap.get("reason") or "").startswith("optional_package_missing") or gap.get("reason") in (
+                    "external_toolchain_missing",
+                    "flag_disabled",
+                ) or str(gap.get("reason") or "").startswith("flag_disabled"):
+                    # Keep the precise root cause; do not mask it as unsynthesizable.
+                    pass
+                else:
+                    gap["reason"] = "uncovered_pair_not_symbolically_synthesizable"
                 continue
             outcome = synthesize_for_gap(gap["domain"], gap["variant"], repo_root=repo_root, dry_run=dry_run)
             gap["synthesized"] = bool(outcome.get("registered"))

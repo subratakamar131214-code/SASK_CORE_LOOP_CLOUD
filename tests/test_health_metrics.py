@@ -174,6 +174,51 @@ class TestHealthMetrics(unittest.TestCase):
         self.assertEqual(len(first), 12)
         self.assertNotEqual(first, hm.failure_signature("other error"))
 
+    def test_energy_conservation_wall_is_not_repeat_failure(self) -> None:
+        # Regression for 790c5162a753: energy_conservation is an expected wall
+        # on successful engineer cycles, not a repeat failure.
+        self.assertEqual(hm.failure_signature("energy_conservation"), "790c5162a753")
+        self.assertIn("energy_conservation", hm.INFORMATIONAL_WALLS)
+        records = [
+            {
+                "record_type": "engineer_cycle",
+                "ts": NOW.isoformat(),
+                "metrics": {"engineer_attempted": 15, "engineer_succeeded": 15},
+                "wall_hit_reasons": ["energy_conservation"],
+            },
+            {
+                "record_type": "engineer_cycle",
+                "ts": NOW.isoformat(),
+                "metrics": {"engineer_attempted": 15, "engineer_succeeded": 15},
+                "wall_hit_reasons": ["energy_conservation"],
+            },
+        ]
+        with tempfile.TemporaryDirectory() as raw:
+            path = Path(raw) / "cycle_telemetry.jsonl"
+            _write_jsonl(path, records)
+            result = hm.compute_health_metrics(path, now=NOW)
+        self.assertIsNone(result["repeat_failure_signature"])
+        self.assertIsNone(result["repeat_failure_reason"])
+        self.assertEqual(result["repeat_failure_count"], 0)
+
+    def test_failed_engineer_cycle_wall_still_counts(self) -> None:
+        records = [
+            {
+                "record_type": "engineer_cycle",
+                "ts": NOW.isoformat(),
+                "metrics": {"engineer_attempted": 3, "engineer_succeeded": 1},
+                "wall_hit_reasons": ["verify timeout"],
+            }
+        ]
+        with tempfile.TemporaryDirectory() as raw:
+            path = Path(raw) / "cycle_telemetry.jsonl"
+            _write_jsonl(path, records)
+            result = hm.compute_health_metrics(path, now=NOW)
+        self.assertEqual(
+            result["repeat_failure_signature"],
+            hm.failure_signature("verify timeout"),
+        )
+
 
 class TestEngineerHealthFields(unittest.TestCase):
     def test_engineer_cycle_record_contains_health_fields(self) -> None:

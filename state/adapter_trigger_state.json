@@ -1,11 +1,15 @@
 {
-  "adapter_trigger_ready": true,
-  "adapter_type_queued": "lora",
+  "adapter_trigger_ready": false,
+  "adapter_type_queued": "none",
   "last_reward_shape": {
     "mean_reward": -0.5,
     "penalty_counts": {
       "unknown_undecidable_penalty": 200
     }
+  },
+  "min_signal_samples": 1,
+  "outcome_counts": {
+    "unknown_undecidable": 73
   },
   "preference_pairs_built": 0,
   "rlvr_sample_hashes": [
@@ -85,7 +89,10 @@
   ],
   "rlvr_samples_logged": 73,
   "sft_samples_built": 0,
+  "signal_floor_met": false,
+  "signal_samples": 0,
+  "trigger_block_reason": "no_signal_quality_floor",
   "trigger_threshold": 32,
-  "updated_at": "2026-12-27T10:42:21.061507+00:00",
+  "updated_at": "2026-12-27T11:28:13.635546+00:00",
   "version": 1
 }

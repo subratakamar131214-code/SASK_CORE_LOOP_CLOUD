@@ -333,15 +333,11 @@ def _extract_friction_from_record(record: Mapping[str, Any]) -> List[str]:
             for item in value:
                 if str(item).strip():
                     reasons.append(str(item).strip())
-    for key in ("wall_hit_reasons", "walls"):
-        value = record.get(key)
-        if isinstance(value, list):
-            for item in value:
-                if str(item).strip():
-                    reasons.append(str(item).strip())
-
-    # Engineer cycles: failed attempts and silent fallbacks.
+    # Engineer cycles: failed attempts and silent fallbacks. Wall hits count as
+    # friction only when the record actually failed; informational physical
+    # boundary walls such as ``energy_conservation`` are expected on success.
     metrics = record.get("metrics")
+    attempted = succeeded = 0
     if isinstance(metrics, Mapping):
         try:
             attempted = int(metrics.get("engineer_attempted", 0) or 0)
@@ -350,6 +346,20 @@ def _extract_friction_from_record(record: Mapping[str, Any]) -> List[str]:
             attempted, succeeded = 0, 0
         if attempted > succeeded:
             reasons.append("engineer_attempt_failed")
+    failure_record = (
+        status in ("fail", "failed", "error", "timeout", "timed_out", "blocked", "cooldown", "rate_limited")
+        or record.get("ok") is False
+        or record.get("passed") is False
+        or attempted > succeeded
+    )
+    if failure_record:
+        for key in ("wall_hit_reasons", "walls"):
+            value = record.get(key)
+            if isinstance(value, list):
+                for item in value:
+                    text = str(item).strip()
+                    if text and text.lower() != "energy_conservation":
+                        reasons.append(text)
     provenance = record.get("provenance")
     if isinstance(provenance, Mapping):
         fallbacks = provenance.get("silent_fallbacks")

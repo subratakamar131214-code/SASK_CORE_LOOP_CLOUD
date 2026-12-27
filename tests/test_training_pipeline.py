@@ -90,10 +90,46 @@ class TestTrainingPipeline(unittest.TestCase):
         self.assertFalse(state["adapter_trigger_ready"])
         self.assertEqual(state["adapter_type_queued"], "none")
 
+    def test_unknown_only_rows_do_not_trigger_adapter(self) -> None:
+        # Count threshold met, but no proved/disproved or SFT/preference signal.
+        config_dir = self.root / "config"
+        config_dir.mkdir(exist_ok=True)
+        variants = json.loads(json.dumps(tp.DEFAULT_VARIANTS_CONFIG))
+        variants["adapter_trigger"]["threshold_samples"] = 2
+        variants["adapter_trigger"]["min_signal_samples"] = 1
+        (config_dir / "training_variants.json").write_text(
+            json.dumps(variants), encoding="utf-8"
+        )
+        harvest = self.root / "data" / "harvested"
+        for existing in harvest.glob("shard-*.jsonl"):
+            existing.unlink()
+        rows = [
+            {"id": f"u{i}", "domain": "logic", "variant": "smt_lia",
+             "outcome": "unknown_undecidable", "maturity_tier": "stable"}
+            for i in range(4)
+        ]
+        (harvest / "shard-00002.jsonl").write_text(
+            "\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8"
+        )
+        pipeline = tp.TrainingPipeline(self.root)
+        state = pipeline.run(preferred_adapter="lora")
+        self.assertEqual(state["rlvr_samples"], 4)
+        self.assertGreaterEqual(state["rlvr_samples_logged"], 2)
+        self.assertEqual(state["signal_samples"], 0)
+        self.assertFalse(state["signal_floor_met"])
+        self.assertFalse(state["adapter_trigger_ready"])
+        self.assertEqual(state["adapter_type_queued"], "none")
+        self.assertEqual(state["trigger_block_reason"], "no_signal_quality_floor")
+
     def test_export_rlvr_excludes_holdout_and_refuses_holdout_target(self) -> None:
         summary = tp.export_rlvr(self.root, out_path=self.root / "data" / "training" / "out.jsonl")
         self.assertEqual(summary["exported"], 3)
         self.assertGreaterEqual(summary["excluded_holdout"], 1)
+        self.assertEqual(summary["pre_dedup_count"], 3)
+        self.assertEqual(summary["post_dedup_count"], 3)
+        self.assertEqual(summary["duplicates_skipped"], 0)
+        self.assertEqual(summary["outcome_distribution"].get("proved"), 2)
+        self.assertEqual(summary["outcome_distribution"].get("timeout"), 1)
         content = (self.root / "data" / "training" / "out.jsonl").read_text("utf-8")
         self.assertNotIn("holdout", content.lower())
         with self.assertRaises(PermissionError):

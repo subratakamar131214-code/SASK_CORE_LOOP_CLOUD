@@ -83,6 +83,68 @@ class TestSolverFactory(unittest.TestCase):
             )
         self.assertEqual(holdout.read_text(encoding="utf-8"), original)
 
+    def test_gap_diagnostics_classify_root_causes(self) -> None:
+        snap = {
+            "backends": [
+                {
+                    "name": "pint",
+                    "domain": ["dimensional_analysis"],
+                    "variant": ["unit_check"],
+                    "available": False,
+                    "gate_eligible": True,
+                    "maturity_tier": "stable",
+                    "env_flag": None,
+                    "probe": {"kind": "module", "value": "pint"},
+                },
+                {
+                    "name": "rattle_adapter",
+                    "domain": ["anTT"],
+                    "variant": ["research_contract"],
+                    "available": False,
+                    "gate_eligible": False,
+                    "maturity_tier": "research_preview",
+                    "env_flag": "ENABLE_RATTLE_ADAPTER",
+                    "flag_value": "0",
+                    "probe": {"kind": "module", "value": "rattle"},
+                },
+                {
+                    "name": "rust_backend",
+                    "domain": ["systems"],
+                    "variant": ["native_deterministic"],
+                    "available": False,
+                    "gate_eligible": True,
+                    "maturity_tier": "stable",
+                    "env_flag": "ENABLE_RUST_BACKEND",
+                    "flag_value": "0",
+                    "probe": {"kind": "binary", "value": ["cargo"]},
+                },
+            ],
+            "domain_variant_coverage": {
+                "required": [
+                    ["dimensional_analysis", "unit_check"],
+                    ["anTT", "research_contract"],
+                    ["systems", "native_deterministic"],
+                ],
+                "covered": [],
+                "ratio": 0.0,
+            },
+        }
+        result = solver_factory.detect_gaps(
+            repo_root=self.root, synthesize=False, registry_snapshot=snap
+        )
+        self.assertEqual(result["gaps_detected"], 3)
+        gaps = {g["key"]: g for g in solver_factory.load_gaps(self.root)["gaps"]}
+        pint = gaps["dimensional_analysis|unit_check"]
+        self.assertEqual(pint["root_cause"], "optional_package_missing:pint")
+        self.assertTrue(pint["actionable"])
+        self.assertIn("pip install", pint["remediation"])
+        rattle = gaps["anTT|research_contract"]
+        self.assertEqual(rattle["root_cause"], "quarantined_non_gate_eligible_backend")
+        self.assertFalse(rattle["actionable"])
+        rust = gaps["systems|native_deterministic"]
+        self.assertEqual(rust["root_cause"], "flag_disabled:ENABLE_RUST_BACKEND")
+        self.assertTrue(rust["actionable"])
+
     def test_gap_log_is_capped(self) -> None:
         gaps = [
             {"domain": "d%d" % i, "variant": "v", "reason": "uncovered"}

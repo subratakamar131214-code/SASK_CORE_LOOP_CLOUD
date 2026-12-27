@@ -279,15 +279,17 @@ class CycleRecorder:
             circuit = _instabox_circuit_state()
             extended: Dict[str, Any] = {}
             try:
-                from telemetry_hooks import collect_extended_telemetry
+                from telemetry_hooks import collect_extended_telemetry, peak_rss_mb
 
+                os_peak = peak_rss_mb()
+                candidates = [
+                    float(value)
+                    for value in (self.peak_rss_mb, rss_end, os_peak)
+                    if value is not None
+                ]
                 extended = collect_extended_telemetry(
                     ROOT,
-                    rss_mb_peak=(
-                        max(self.peak_rss_mb or 0.0, rss_end or 0.0)
-                        if (self.peak_rss_mb or rss_end)
-                        else None
-                    ),
+                    rss_mb_peak=(max(candidates) if candidates else None),
                 )
             except Exception:
                 extended = {}

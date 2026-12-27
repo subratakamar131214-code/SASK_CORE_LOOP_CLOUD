@@ -79,6 +79,8 @@ DEFAULT_VARIANTS_CONFIG: Dict[str, Any] = {
     "holdout_excluded": True,
     "adapter_trigger": {
         "threshold_samples": 32,
+        "min_signal_samples": 1,
+        "require_signal_floor": True,
         "default_type": "lora",
         "allowed_types": ["lora", "dora", "none"],
     },
@@ -318,37 +320,61 @@ class TrainingPipeline:
             "adapter_trigger_ready": False,
             "adapter_type_queued": "none",
             "trigger_threshold": 32,
+            "min_signal_samples": 1,
+            "signal_floor_met": False,
+            "signal_samples": 0,
+            "outcome_counts": {},
+            "trigger_block_reason": "insufficient_samples",
             "last_reward_shape": {},
         }
 
     def log_rlvr_samples(self, samples: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
         state = self._load_state()
         path = self.training_dir / "rlvr_samples.jsonl"
-        if samples and not self.dry_run:
+        seen = set(state.get("rlvr_sample_hashes") or [])
+        fresh_samples: List[Mapping[str, Any]] = []
+        digest_outcomes: Dict[str, str] = {}
+        for sample in samples:
+            digest = hashlib.sha256(
+                json.dumps(sample, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
+            ).hexdigest()[:24]
+            outcome = str(sample.get("outcome") or "unknown_undecidable")
+            digest_outcomes[digest] = outcome
+            if digest not in seen:
+                seen.add(digest)
+                fresh_samples.append(sample)
+        if fresh_samples and not self.dry_run:
             existing = ""
             try:
                 if path.is_file():
                     existing = path.read_text(encoding="utf-8")
             except OSError:
                 existing = ""
-            payload = existing + "\n".join(
-                json.dumps(dict(sample), sort_keys=True, default=str) for sample in samples
+            prefix = existing if (not existing or existing.endswith("\n")) else existing + "\n"
+            payload = prefix + "\n".join(
+                json.dumps(dict(sample), sort_keys=True, default=str)
+                for sample in fresh_samples
             ) + "\n"
             from atomic_state import atomic_write_text
 
             atomic_write_text(path, payload)
         # Deduplicate by canonical hash to avoid inflation on re-runs.
-        seen = set(state.get("rlvr_sample_hashes") or [])
-        fresh = 0
-        for sample in samples:
-            digest = hashlib.sha256(
-                json.dumps(sample, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
-            ).hexdigest()[:24]
-            if digest not in seen:
-                seen.add(digest)
-                fresh += 1
         state["rlvr_sample_hashes"] = sorted(seen)[-2000:]
-        state["rlvr_samples_logged"] = int(state.get("rlvr_samples_logged", 0)) + fresh
+        state["rlvr_samples_logged"] = int(state.get("rlvr_samples_logged", 0)) + len(fresh_samples)
+        outcome_counts = state.get("outcome_counts")
+        if not isinstance(outcome_counts, dict):
+            # Backfill once from the deduplicated samples seen in this run.
+            outcome_counts = {}
+            for outcome in digest_outcomes.values():
+                outcome_counts[outcome] = int(outcome_counts.get(outcome, 0)) + 1
+        else:
+            for sample in fresh_samples:
+                outcome = str(sample.get("outcome") or "unknown_undecidable")
+                outcome_counts[outcome] = int(outcome_counts.get(outcome, 0)) + 1
+        state["outcome_counts"] = outcome_counts
+        state["signal_samples"] = int(outcome_counts.get("proved", 0)) + int(
+            outcome_counts.get("disproved_with_counterexample", 0)
+        )
         state["last_reward_shape"] = {
             "mean_reward": (
                 round(
@@ -366,18 +392,46 @@ class TrainingPipeline:
             atomic_write_json(self.state_path, state, indent=2, sort_keys=True)
         return state
 
+    def _signal_floor_met(self, state: Dict[str, Any], minimum: int) -> bool:
+        counts = state.get("outcome_counts")
+        if not isinstance(counts, dict):
+            counts = {}
+        positive = int(counts.get("proved", 0) or 0) + int(
+            counts.get("disproved_with_counterexample", 0) or 0
+        )
+        if positive >= max(1, int(minimum)):
+            return True
+        if int(state.get("sft_samples_built", 0) or 0) > 0:
+            return True
+        if int(state.get("preference_pairs_built", 0) or 0) > 0:
+            return True
+        return False
+
     def _update_trigger(self, state: Dict[str, Any], preferred_adapter: Optional[str] = None) -> None:
         spec = self.variants_config.get("adapter_trigger") or {}
         threshold = int(spec.get("threshold_samples", 32))
+        minimum = int(spec.get("min_signal_samples", 1))
+        require_floor = bool(spec.get("require_signal_floor", True))
         allowed = list(spec.get("allowed_types") or ["lora", "dora", "none"])
         default_type = str(spec.get("default_type", "lora"))
         queued_pref = preferred_adapter or default_type
         if preferred_adapter is not None and preferred_adapter != "none" and preferred_adapter not in allowed:
             queued_pref = default_type
         state["trigger_threshold"] = threshold
+        state["min_signal_samples"] = minimum
         logged = int(state.get("rlvr_samples_logged", 0))
-        ready = logged >= threshold
+        signal_floor = self._signal_floor_met(state, minimum)
+        state["signal_floor_met"] = bool(signal_floor)
+        state["signal_samples"] = int(state.get("signal_samples", 0) or 0)
+        count_met = logged >= threshold
+        ready = count_met and (signal_floor or not require_floor)
         state["adapter_trigger_ready"] = bool(ready)
+        if not count_met:
+            state["trigger_block_reason"] = "insufficient_samples"
+        elif require_floor and not signal_floor:
+            state["trigger_block_reason"] = "no_signal_quality_floor"
+        else:
+            state["trigger_block_reason"] = None
         if ready:
             if preferred_adapter is not None or state.get("adapter_type_queued") not in ("lora", "dora"):
                 state["adapter_type_queued"] = (
@@ -420,8 +474,12 @@ class TrainingPipeline:
             "preference_pairs": len(preference),
             "rlvr_samples": len(rlvr),
             "rlvr_samples_logged": int(state.get("rlvr_samples_logged", 0)),
+            "signal_samples": int(state.get("signal_samples", 0) or 0),
+            "signal_floor_met": bool(state.get("signal_floor_met", False)),
+            "outcome_counts": dict(state.get("outcome_counts") or {}),
             "adapter_trigger_ready": bool(state.get("adapter_trigger_ready", False)),
             "adapter_type_queued": str(state.get("adapter_type_queued", "none")),
+            "trigger_block_reason": state.get("trigger_block_reason"),
             "dry_run": self.dry_run,
         }
 
@@ -452,13 +510,18 @@ def export_rlvr(
     out_path: Optional[Path | str] = None,
     max_records: Optional[int] = None,
 ) -> Dict[str, Any]:
-    """Offline export of RLVR samples with holdout isolation."""
+    """Offline export of RLVR samples with holdout isolation and dedupe."""
     root = Path(repo_root) if repo_root is not None else ROOT
     target = Path(out_path) if out_path is not None else root / TRAINING_DIR_RELATIVE / "rlvr_export.jsonl"
     if _is_holdout_path(target):
         raise PermissionError("refusing to export RLVR data to a holdout path")
     excluded = 0
     exported = 0
+    pre_dedup = 0
+    duplicates = 0
+    seen: set[str] = set()
+    outcome_pre: Dict[str, int] = {}
+    outcome_post: Dict[str, int] = {}
     lines: List[str] = []
     harvest_dir = root / HARVEST_DIR_RELATIVE
     shards = sorted(harvest_dir.glob("shard-*.jsonl")) if harvest_dir.is_dir() else []
@@ -487,6 +550,16 @@ def export_rlvr(
                 if _is_holdout_record(record):
                     excluded += 1
                     continue
+                pre_dedup += 1
+                pre_outcome = str(record.get("outcome") or "unknown_undecidable")
+                outcome_pre[pre_outcome] = int(outcome_pre.get(pre_outcome, 0)) + 1
+                dedupe_key = hashlib.sha256(
+                    json.dumps(record, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
+                ).hexdigest()
+                if dedupe_key in seen:
+                    duplicates += 1
+                    continue
+                seen.add(dedupe_key)
                 if max_records is not None and exported >= int(max_records):
                     stop = True
                     break
@@ -508,6 +581,8 @@ def export_rlvr(
                     "outcome": record.get("outcome"),
                     **reward,
                 }
+                post_outcome = str(sample.get("outcome") or "unknown_undecidable")
+                outcome_post[post_outcome] = int(outcome_post.get(post_outcome, 0)) + 1
                 lines.append(json.dumps(sample, sort_keys=True, separators=(",", ":"), default=str))
                 exported += 1
                 if max_records is not None and exported >= int(max_records):
@@ -523,6 +598,11 @@ def export_rlvr(
         "ok": True,
         "exported": exported,
         "excluded_holdout": excluded,
+        "pre_dedup_count": pre_dedup,
+        "post_dedup_count": exported,
+        "duplicates_skipped": duplicates,
+        "outcome_distribution_pre_dedup": dict(sorted(outcome_pre.items())),
+        "outcome_distribution": dict(sorted(outcome_post.items())),
         "out_path": target.relative_to(root).as_posix() if target.is_relative_to(root) else str(target),
     }
 

@@ -33,6 +33,11 @@ VERIFIED_RECORD_TYPES = frozenset(
     {"verification_verdict", "artifact_verification", "verification_result", "verify_result"}
 )
 TRIVIAL_MARKERS = ("impossible_toy", "minimal_toy", "toy_", "_toy", "trivial", "noop", "no_op", "dry_run")
+# Expected physical-boundary walls that are logged on successful cycles too.
+# They are informational, not failures, and must not become the dominant
+# repeat_failure_signature (for example ``energy_conservation`` hashed to
+# ``790c5162a753`` and masked real failures across 2209 cycles).
+INFORMATIONAL_WALLS = frozenset({"energy_conservation"})
 
 
 def _utc_now() -> datetime:
@@ -171,19 +176,40 @@ def _toy_counts(record: Mapping[str, Any]) -> Tuple[int, int, int]:
     return 0, 0, 0
 
 
+def _record_is_failure(record: Mapping[str, Any]) -> bool:
+    status = str(record.get("status") or "").strip().lower()
+    if status in FAILED_STATUSES:
+        return True
+    if record.get("ok") is False or record.get("passed") is False:
+        return True
+    metrics = record.get("metrics")
+    if isinstance(metrics, Mapping):
+        try:
+            attempted = int(metrics.get("engineer_attempted", 0) or 0)
+            succeeded = int(metrics.get("engineer_succeeded", 0) or 0)
+        except (TypeError, ValueError):
+            attempted, succeeded = 0, 0
+        if attempted > succeeded:
+            return True
+    return False
+
+
 def _failure_reasons(record: Mapping[str, Any]) -> List[str]:
     reasons: List[str] = []
-    for key in ("wall_hit_reasons", "walls"):
-        value = record.get(key)
-        if isinstance(value, list):
-            for item in value:
-                text = str(item or "").strip()
-                if text:
-                    reasons.append(text)
+    is_failure = _record_is_failure(record)
+    # Wall hits are only failure evidence when the record itself failed, and
+    # informational physical-boundary walls are always excluded.
+    if is_failure:
+        for key in ("wall_hit_reasons", "walls"):
+            value = record.get(key)
+            if isinstance(value, list):
+                for item in value:
+                    text = str(item or "").strip()
+                    if text and _normalize_failure(text) not in INFORMATIONAL_WALLS:
+                        reasons.append(text)
     status = str(record.get("status") or "").strip().lower()
     ok = record.get("ok")
     passed = record.get("passed")
-    is_failure = status in FAILED_STATUSES or ok is False or passed is False
     if is_failure:
         for key in ("reason", "error", "reason_code", "message"):
             value = record.get(key)
