@@ -403,9 +403,17 @@ def run_seed(repo_root: Path, *, max_tasks: int = 20) -> Dict[str, Any]:
     priority_families = list(monitor.get("priority_task_families") or [])
 
     candidates = build_candidates(priority_families)
+    bound = max(1, int(max_tasks))
     chosen = bs.select_candidates(
         candidates,
-        {"max_branches": max(1, int(max_tasks)), "max_workers": 1},
+        {
+            "max_branches": bound,
+            "max_workers": 1,
+            "axis_budgets": {
+                "constraint_tightness": bound,
+                "cost_tier": bound,
+            },
+        },
     )
     records: List[Dict[str, Any]] = []
     by_backend: Dict[str, int] = {}
@@ -418,7 +426,7 @@ def run_seed(repo_root: Path, *, max_tasks: int = 20) -> Dict[str, Any]:
         available = bool(entry and entry.get("available"))
         base = {
             "record_type": "signal_seed_task",
-            "ts": _utc_now(),
+            "seed_version": 1,
             "id": task["id"],
             "prompt": task["id"],
             "domain": task["domain"],
