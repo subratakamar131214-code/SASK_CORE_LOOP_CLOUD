@@ -1,0 +1,267 @@
+{
+  "checked_backends": [
+    "stdlib_exact",
+    "z3-solver",
+    "sympy",
+    "egraph_engine",
+    "pint"
+  ],
+  "checks": [
+    {
+      "consistent": true,
+      "decisive_outcomes": {
+        "egraph_engine": "proved",
+        "stdlib_exact": "proved",
+        "sympy": "proved",
+        "z3-solver": "proved"
+      },
+      "expected": "proved",
+      "id": "rational_identity_true",
+      "kind": "rational_identity",
+      "mismatch": false,
+      "outcomes": {
+        "egraph_engine": {
+          "outcome": "proved"
+        },
+        "pint": {
+          "outcome": "out_of_fragment",
+          "reason": "not_a_unit_task"
+        },
+        "stdlib_exact": {
+          "outcome": "proved"
+        },
+        "sympy": {
+          "outcome": "proved"
+        },
+        "z3-solver": {
+          "outcome": "proved"
+        }
+      },
+      "reason": "consistent"
+    },
+    {
+      "consistent": true,
+      "decisive_outcomes": {
+        "egraph_engine": "disproved_with_counterexample",
+        "stdlib_exact": "disproved_with_counterexample",
+        "sympy": "disproved_with_counterexample",
+        "z3-solver": "disproved_with_counterexample"
+      },
+      "expected": "disproved_with_counterexample",
+      "id": "rational_identity_false",
+      "kind": "rational_identity",
+      "mismatch": false,
+      "outcomes": {
+        "egraph_engine": {
+          "counterexample": {
+            "delta": 0.033333333333333215,
+            "left": 0.8333333333333333,
+            "right": 0.8
+          },
+          "outcome": "disproved_with_counterexample"
+        },
+        "pint": {
+          "outcome": "out_of_fragment",
+          "reason": "not_a_unit_task"
+        },
+        "stdlib_exact": {
+          "counterexample": {
+            "lhs": "5/6",
+            "rhs": "4/5"
+          },
+          "outcome": "disproved_with_counterexample"
+        },
+        "sympy": {
+          "counterexample": {
+            "diff": "1/30",
+            "lhs": "5/6",
+            "rhs": "4/5"
+          },
+          "outcome": "disproved_with_counterexample"
+        },
+        "z3-solver": {
+          "counterexample": {
+            "lhs": "1/2 + 1/3",
+            "rhs": "4/5"
+          },
+          "outcome": "disproved_with_counterexample"
+        }
+      },
+      "reason": "consistent"
+    },
+    {
+      "consistent": true,
+      "decisive_outcomes": {
+        "egraph_engine": "proved",
+        "stdlib_exact": "proved",
+        "sympy": "proved",
+        "z3-solver": "proved"
+      },
+      "expected": "proved",
+      "id": "algebra_at_sample_true",
+      "kind": "algebra_sample",
+      "mismatch": false,
+      "outcomes": {
+        "egraph_engine": {
+          "outcome": "proved"
+        },
+        "pint": {
+          "outcome": "out_of_fragment",
+          "reason": "not_a_unit_task"
+        },
+        "stdlib_exact": {
+          "outcome": "proved"
+        },
+        "sympy": {
+          "outcome": "proved"
+        },
+        "z3-solver": {
+          "outcome": "proved"
+        }
+      },
+      "reason": "consistent"
+    },
+    {
+      "consistent": true,
+      "decisive_outcomes": {
+        "egraph_engine": "disproved_with_counterexample",
+        "stdlib_exact": "disproved_with_counterexample",
+        "sympy": "disproved_with_counterexample",
+        "z3-solver": "disproved_with_counterexample"
+      },
+      "expected": "disproved_with_counterexample",
+      "id": "algebra_at_sample_false",
+      "kind": "algebra_sample",
+      "mismatch": false,
+      "outcomes": {
+        "egraph_engine": {
+          "counterexample": {
+            "lhs": 9.0,
+            "rhs": 5.0,
+            "x": "2"
+          },
+          "outcome": "disproved_with_counterexample"
+        },
+        "pint": {
+          "outcome": "out_of_fragment",
+          "reason": "not_a_unit_task"
+        },
+        "stdlib_exact": {
+          "counterexample": {
+            "lhs": "9",
+            "rhs": "5",
+            "x": "2"
+          },
+          "outcome": "disproved_with_counterexample"
+        },
+        "sympy": {
+          "counterexample": {
+            "lhs": "9",
+            "rhs": "5"
+          },
+          "outcome": "disproved_with_counterexample"
+        },
+        "z3-solver": {
+          "counterexample": {
+            "lhs": "9",
+            "rhs": "5",
+            "x": "2"
+          },
+          "outcome": "disproved_with_counterexample"
+        }
+      },
+      "reason": "consistent"
+    },
+    {
+      "consistent": true,
+      "decisive_outcomes": {
+        "egraph_engine": "proved",
+        "pint": "proved",
+        "stdlib_exact": "proved",
+        "sympy": "proved",
+        "z3-solver": "proved"
+      },
+      "expected": "proved",
+      "id": "unit_scaled_identity_true",
+      "kind": "unit_scaled",
+      "mismatch": false,
+      "outcomes": {
+        "egraph_engine": {
+          "outcome": "proved"
+        },
+        "pint": {
+          "outcome": "proved"
+        },
+        "stdlib_exact": {
+          "outcome": "proved"
+        },
+        "sympy": {
+          "outcome": "proved"
+        },
+        "z3-solver": {
+          "outcome": "proved"
+        }
+      },
+      "reason": "consistent"
+    },
+    {
+      "consistent": true,
+      "decisive_outcomes": {
+        "egraph_engine": "disproved_with_counterexample",
+        "pint": "disproved_with_counterexample",
+        "stdlib_exact": "disproved_with_counterexample",
+        "sympy": "disproved_with_counterexample",
+        "z3-solver": "disproved_with_counterexample"
+      },
+      "expected": "disproved_with_counterexample",
+      "id": "unit_scaled_identity_false",
+      "kind": "unit_scaled",
+      "mismatch": false,
+      "outcomes": {
+        "egraph_engine": {
+          "counterexample": {
+            "scalar_lhs": 5.0,
+            "scalar_rhs": 6.0
+          },
+          "outcome": "disproved_with_counterexample"
+        },
+        "pint": {
+          "counterexample": {
+            "lhs": "5 meter",
+            "rhs": "6 m"
+          },
+          "outcome": "disproved_with_counterexample"
+        },
+        "stdlib_exact": {
+          "counterexample": {
+            "scalar_lhs": "5",
+            "scalar_rhs": "6"
+          },
+          "outcome": "disproved_with_counterexample"
+        },
+        "sympy": {
+          "counterexample": {
+            "lhs": "5",
+            "rhs": "6"
+          },
+          "outcome": "disproved_with_counterexample"
+        },
+        "z3-solver": {
+          "counterexample": {
+            "lhs": "2 + 3",
+            "rhs": "6"
+          },
+          "outcome": "disproved_with_counterexample"
+        }
+      },
+      "reason": "consistent"
+    }
+  ],
+  "mismatches": [],
+  "ok": true,
+  "schema_version": 1,
+  "translation_semantic_mismatch": false,
+  "unavailable_backends": [],
+  "updated_at": "2026-12-27T16:52:22.272957+00:00",
+  "version": 1
+}

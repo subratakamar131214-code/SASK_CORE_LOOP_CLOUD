@@ -1,14 +1,38 @@
 {
   "last_run": {
     "duplicates": 0,
-    "finished_at": "2026-12-27T11:45:51.695066+00:00",
-    "new_records": 3,
+    "finished_at": "2026-12-27T16:52:22.077394+00:00",
+    "new_records": 16,
     "skipped_holdout": 0,
     "streams": [
-      "/data/SASK_CORE_LOOP_CLOUD/data/traces/units_probe.jsonl"
+      "/data/SASK_CORE_LOOP_CLOUD/data/traces/signal_seed.jsonl"
     ]
   },
   "max_hashes": 4000,
+  "outcome_window": [
+    "proved",
+    "disproved_with_counterexample",
+    "disproved_with_counterexample",
+    "proved",
+    "disproved_with_counterexample",
+    "proved",
+    "proved",
+    "disproved_with_counterexample",
+    "disproved_with_counterexample",
+    "proved",
+    "disproved_with_counterexample",
+    "proved",
+    "proved",
+    "proved",
+    "proved",
+    "disproved_with_counterexample",
+    "disproved_with_counterexample",
+    "proved",
+    "proved",
+    "disproved_with_counterexample",
+    "disproved_with_counterexample",
+    "proved"
+  ],
   "seen_hashes": [
     "80e7eb09851ecad79459ee8b2e75070348375a4f66373572ee767c994db82bbb",
     "30f33b5baa552ea534409d845ef653934bc716ba06e81d5bc46ac3b7807e69b1",
@@ -212,7 +236,29 @@
     "1e32a26c2ac06d93987ee492898277c74a43bcf21f11cc7161423b0a120b240a",
     "9bd2c2327026fca3d713f01d726093f6c46fd8fedb9df5548d17e13e7e5c9520",
     "e6660eba82322df732c273ac6afbb2583d2eaff935adf40800ad97bfc831ca49",
-    "1eb53a083335c6827f0afd0bc95a8113e5b953d50541ca763f1a6369d0e857d8"
+    "1eb53a083335c6827f0afd0bc95a8113e5b953d50541ca763f1a6369d0e857d8",
+    "84a7b057a0f8cfc10c8c62bd61c63a86652b85fd0d1669d2d26c0bcd45fd14b0",
+    "63fdd8b822585dabe08d6ab44f677eb907b22a069bc64c58aefc6d42cdd3184e",
+    "de52958b083375aaa833a630711de5d1dc50959e2f3bbc14dcedf3276a3bc5b3",
+    "763b6f495e8c5f6905aa7c0372aac05b91dc7511be4a2ac1df23028b805f407b",
+    "94825993f26ea8b50ba4e11e08ff17659a4e25f271978cc3a6cd2c67c42a120b",
+    "d4476ca2f1658aa4c66f0d0da061f409184d152aa5971a0c09bfd21f9ba3e6ec",
+    "748b6ee0448493f5c53b4978894b776ed5d546521bd9f51599769a087c0d948e",
+    "55bc6c832cd130450c50d6ab57fc00edb07fa574872346900292ec33496daa8d",
+    "44754ab4a51ab377b08a3a19373729c1af02351c041155cb7cfc377326ab0656",
+    "56ae786aa758f1aa7f3b5d13df202ebebd1657f0512b5376e4e1684cf71f15d3",
+    "a09273dc8302106fd7ee02ab5564fbc52a60c8eab521c8ca24c66409fdfc6935",
+    "246e4890cf66fe3c375a1bd4bee317f7eba2fcfb6c086c3bea6bd85f4827ee4c",
+    "4ca94261f3d027e8e573453ab18fa4fc52e154a78192cbb93fce5eb84aaef54d",
+    "e683918ebcd7a7555665795bbd8767d9532fc46cb65b7fa9fc1e36b9c952c575",
+    "20eaa3a3f5cd0d0976795fe6ea8a4be9991633e4ee6cb6fd616938bec83c792e",
+    "3ed7cc60d2c1266a4bb3e43ee38112b96b7f2b3313235db864554d37abfbf73a",
+    "3a771c80def4f9081cbb180d5b07b94dbe94c057f436d17ea1d7c8848c99eda7",
+    "acb562d87ac3515c7e4f7012743388a0142566f6b2f3c0c04623d81c02f8fc9c",
+    "fd3bef8f0a447ada0c15f5836178ed39f4222ac04c04e6751d9d2f26470c3ea9",
+    "b4aa5c0601560d005857165f058d4b08e4637a9ab14495555027b815df1d2b3d",
+    "e5f2b67e59dc0404e4f5767ed00b80c316da62fb19dc5041f5e2a98290a8a874",
+    "50d424a4237fbfbd1deebf9747ec600eab4aebbb1d4da3025b8f6c61291593c9"
   ],
   "shard_max_lines": 200,
   "shards": [
@@ -227,23 +273,50 @@
       "lines": 3,
       "name": "shard-00002.jsonl",
       "written_at": "2026-12-27T11:45:51.695040+00:00"
+    },
+    {
+      "bytes": 4221,
+      "lines": 6,
+      "name": "shard-00003.jsonl",
+      "written_at": "2026-12-27T16:48:18.426975+00:00"
+    },
+    {
+      "bytes": 10763,
+      "lines": 16,
+      "name": "shard-00004.jsonl",
+      "written_at": "2026-12-27T16:52:22.077327+00:00"
     }
   ],
+  "signal_monitor": {
+    "abstention_ratio": 0.0,
+    "counts": {
+      "disproved_with_counterexample": 10,
+      "proved": 12
+    },
+    "outcome_entropy_bits": 0.994,
+    "priority_task_families": [],
+    "sample_count": 22,
+    "signal_rate": 1.0,
+    "signal_samples": 22,
+    "signal_starvation_warning": false,
+    "unknown_ceiling": 0.85,
+    "window": 40
+  },
   "totals": {
     "axiom_violations": 0,
     "by_outcome": {
-      "disproved_with_counterexample": 2,
-      "proved": 1,
+      "disproved_with_counterexample": 12,
+      "proved": 13,
       "unknown_undecidable": 200
     },
-    "counterexamples": 2,
+    "counterexamples": 12,
     "duplicates": 0,
-    "harvested_records": 203,
-    "shards_written": 2,
+    "harvested_records": 225,
+    "shards_written": 4,
     "skipped_holdout": 16,
-    "units_valid": 3,
+    "units_valid": 9,
     "unknown_undecidable_count": 200
   },
-  "updated_at": "2026-12-27T11:45:51.695054+00:00",
+  "updated_at": "2026-12-27T16:52:22.077376+00:00",
   "version": 1
 }
