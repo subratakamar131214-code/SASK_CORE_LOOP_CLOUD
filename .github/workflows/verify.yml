@@ -34,6 +34,9 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install "cryptography>=42" "pytest>=8" "bandit>=1.7" "z3-solver>=4.12"
 
+      - name: Run secret-hygiene guardrail
+        run: python scripts/secret_hygiene_check.py
+
       - name: Run pytest suite
         run: python -m pytest -q
 

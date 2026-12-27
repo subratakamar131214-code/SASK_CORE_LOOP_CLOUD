@@ -87,6 +87,12 @@ def probe_instabox(machine: str, *, runner=subprocess.run) -> Dict[str, Any]:
                 "retry_after_seconds": rs.parse_retry_after_seconds(probe_text),
                 "text": probe_text[-500:],
             }
+        lowered = probe_text.lower()
+        for token in ("revoked_key", "not_logged_in", "suspended"):
+            if token in lowered:
+                return {"ok": False, "code": token, "text": probe_text[-500:]}
+        if "timeout" in lowered or "timed out" in lowered:
+            return {"ok": False, "code": "wake_timeout", "text": probe_text[-500:]}
         return {
             "ok": False,
             "code": "cli_error",

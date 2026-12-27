@@ -247,10 +247,17 @@ def run_shift(
     target_state = Path(state_path) if state_path is not None else repo_root / rs.DEFAULT_STATE_RELATIVE
     shift = int(shift_seconds if shift_seconds is not None else rs.default_shift_seconds(runner))
     commit = current_commit(repo_root)
+    gap_info: Optional[Dict[str, Any]] = None
+    gap_marker: Optional[str] = None
     with rs.state_lock(target_state) as acquired:
         if not acquired:
             return {"ran": False, "acquired": False, "reason": "state_lock_timeout", "runner": runner}
         state = rs.load_state(target_state)
+        gap_marker = state.get("last_checkpoint_at") or state.get("updated_at")
+        if gap_marker and state.get("last_recovery_gap_recorded_for") == gap_marker:
+            gap_info = None
+        else:
+            gap_info = rs.recovery_gap_info(state)
         result = rs.try_acquire(
             state,
             runner,
@@ -259,6 +266,8 @@ def run_shift(
             commit=commit,
         )
         state = result["state"]
+        if result.get("acquired") and gap_info:
+            state["last_recovery_gap_recorded_for"] = gap_marker
         if result.get("acquired"):
             rs.save_state(state, target_state)
     if not result.get("acquired"):
@@ -269,6 +278,29 @@ def run_shift(
             "holder": result.get("holder"),
             "runner": runner,
         }
+
+    # Startup recovery: log a long heartbeat gap once and resume from the last
+    # verified checkpoint. Cycle numbering comes from persisted state, so no
+    # completed cycle is replayed.
+    if gap_info:
+        try:
+            telemetry_file = repo_root / TELEMETRY_NAME
+            telemetry_file.parent.mkdir(parents=True, exist_ok=True)
+            event = {
+                "record_type": "recovery_gap",
+                "event": "recovery_gap_detected",
+                "ts": rs.to_iso(rs.utc_now()),
+                "runner": runner,
+                "cycle_count": int(state.get("cycle_count", 0) or 0),
+                "last_checkpoint_at": gap_info.get("last_heartbeat_at"),
+                "recovery_gap_seconds": gap_info["recovery_gap_seconds"],
+                "last_verified_checkpoint": gap_info.get("last_verified_checkpoint"),
+                "resume_cycle_count": gap_info.get("resume_cycle_count", int(state.get("cycle_count", 0) or 0)),
+            }
+            with open(telemetry_file, "a", encoding="utf-8") as handle:
+                handle.write(json.dumps(event, ensure_ascii=False, default=str) + "\n")
+        except OSError:
+            gap_info = None
 
     stop = {"signal": None}
 
@@ -424,6 +456,7 @@ def run_shift(
         "telemetry_line_count": latest.get("telemetry_line_count", 0),
         "fence_line_count": latest.get("fence_line_count", 0),
         "heartbeat_pushes": heartbeat_pushes,
+        "recovery_gap_seconds": int((gap_info or {}).get("recovery_gap_seconds", 0) or 0),
         "state": rs.redact_structure(latest),
     }
     write_outputs(

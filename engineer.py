@@ -340,6 +340,27 @@ class EngineeringEngine:
         record["wall_hit_reasons"] = list(metrics.get("wall_hit_reasons") or [])
         if isinstance(result.get("build_protocol"), Mapping):
             record["build_protocol"] = dict(result["build_protocol"])
+
+        # Real-progress metrics computed strictly from the telemetry ledger.
+        record["cycle_count"] = int(self.cycle)
+        health = {
+            "artifacts_accepted_24h": 0,
+            "toy_pass_rate": 0.0,
+            "repeat_failure_signature": None,
+        }
+        try:
+            from core import health_metrics  # type: ignore[import]
+
+            health = health_metrics.compact_metrics(self.repo_root / "cycle_telemetry.jsonl")
+        except Exception:
+            self.silent_fallbacks.append("health_metrics_unavailable")
+        metrics["artifacts_accepted_24h"] = health["artifacts_accepted_24h"]
+        metrics["toy_pass_rate"] = health["toy_pass_rate"]
+        metrics["repeat_failure_signature"] = health["repeat_failure_signature"]
+        record["metrics"] = dict(metrics)
+        record["artifacts_accepted_24h"] = health["artifacts_accepted_24h"]
+        record["toy_pass_rate"] = health["toy_pass_rate"]
+        record["repeat_failure_signature"] = health["repeat_failure_signature"]
         try:
             ledger = self.repo_root / "cycle_telemetry.jsonl"
             ledger.parent.mkdir(parents=True, exist_ok=True)

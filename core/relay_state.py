@@ -38,6 +38,23 @@ DEFAULT_COOLDOWN_SECONDS = 900
 HISTORY_LIMIT = 20
 CHECKPOINT_LIMIT = 50
 
+# Hard circuit breaker for repeated InstaBox auth/wake failures.
+CIRCUIT_BREAKER_THRESHOLD = 3
+CIRCUIT_BACKOFF_BASE_SECONDS = 900  # 15 minutes
+CIRCUIT_BACKOFF_MAX_SECONDS = 21600  # 6 hours
+CIRCUIT_FAILURE_CODES = (
+    "revoked_key",
+    "not_logged_in",
+    "suspended",
+    "machine_cooldown",
+    "wake_timeout",
+    "probe_timeout",
+    "probe_unavailable",
+)
+
+# Start-up gap detection for blackout/suspension recovery.
+DEFAULT_RECOVERY_GAP_SECONDS = 1800  # 30 minutes
+
 # Environment variables that must never leak into child processes.
 SECRET_ENV_EXACT = frozenset(
     {
@@ -218,6 +235,13 @@ def default_state(now: Optional[datetime] = None) -> Dict[str, Any]:
         "updated_at": stamp,
         "cooldown_until": None,
         "last_cooldown_reason": None,
+        "instabox_consecutive_failures": 0,
+        "instabox_circuit_open": False,
+        "instabox_retry_after": None,
+        "instabox_circuit_backoff_seconds": 0,
+        "instabox_last_failure_code": None,
+        "instabox_last_failure_at": None,
+        "last_recovery_gap_recorded_for": None,
         "history": [],
         "checkpoints": [],
     }
@@ -259,7 +283,13 @@ def save_state(
     tmp = target.with_name(f".{target.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
     payload = json.dumps(normalized, indent=2, sort_keys=True) + "\n"
     try:
-        tmp.write_text(payload, encoding="utf-8")
+        with open(tmp, "w", encoding="utf-8") as handle:
+            handle.write(payload)
+            handle.flush()
+            try:
+                os.fsync(handle.fileno())
+            except OSError:
+                pass
         os.replace(tmp, target)
     finally:
         try:
@@ -389,6 +419,17 @@ def try_acquire(
     working = _normalize_state(json.loads(json.dumps(state)))
     shift = int(shift_seconds if shift_seconds is not None else default_shift_seconds(runner))
     lease = max(30, int(lease_seconds))
+
+    # InstaBox cannot take a shift while its circuit breaker is open.
+    if runner == "instabox" and circuit_open(working, moment) and not force:
+        return {
+            "acquired": False,
+            "state": working,
+            "reason": "instabox_circuit_open",
+            "holder": "github_actions",
+            "retry_after": working.get("instabox_retry_after"),
+            "fallback": "github_actions",
+        }
 
     # InstaBox cannot take a shift during a 409 machine_cooldown.
     if runner == "instabox" and cooldown_active(working, moment) and not force:
@@ -585,6 +626,128 @@ def checkpoint(
     return working
 
 
+def circuit_backoff_seconds(failures: int, *, threshold: int = CIRCUIT_BREAKER_THRESHOLD) -> int:
+    """Exponential backoff: 15m -> 30m -> 60m -> ... capped at 6h."""
+    count = max(0, int(failures or 0))
+    if count < int(threshold):
+        return 0
+    exponent = min(count - int(threshold), 10)
+    return int(min(CIRCUIT_BACKOFF_MAX_SECONDS, CIRCUIT_BACKOFF_BASE_SECONDS * (2 ** exponent)))
+
+
+def circuit_open(state: Dict[str, Any], now: Optional[Any] = None) -> bool:
+    """True while the InstaBox circuit breaker is open and retry is in the future."""
+    if not state.get("instabox_circuit_open"):
+        return False
+    retry_at = parse_iso(state.get("instabox_retry_after"))
+    if retry_at is None:
+        return False
+    return _resolve_now(now) < retry_at
+
+
+def classify_instabox_failure(probe: Optional[Dict[str, Any]]) -> str:
+    """Map an InstaBox probe failure into a stable short failure code."""
+    payload = probe if isinstance(probe, dict) else {}
+    code = str(payload.get("code") or "").strip().lower()
+    text = " ".join(
+        str(payload.get(key) or "")
+        for key in ("code", "text", "stderr", "stdout", "message", "error")
+    ).lower()
+    if "revoked_key" in text or "revoked key" in text or "key revoked" in text or "revoked_key" in code:
+        return "revoked_key"
+    if (
+        "not_logged_in" in text
+        or "not logged in" in text
+        or "login required" in text
+        or "unauthorized" in text
+        or "invalid token" in text
+    ):
+        return "not_logged_in"
+    if "suspended" in text or "machine suspended" in text:
+        return "suspended"
+    if detect_machine_cooldown(text) or "cooldown" in text or code == "machine_cooldown":
+        return "machine_cooldown"
+    if "timeout" in text or "timed out" in text or code in ("probe_timeout", "wake_timeout", "timeout"):
+        return "wake_timeout"
+    if code:
+        return code
+    if "unavailable" in text or "refused" in text or "unreachable" in text:
+        return "probe_unavailable"
+    return "probe_unavailable"
+
+
+def record_instabox_failure(
+    state: Dict[str, Any],
+    *,
+    now: Optional[Any] = None,
+    failure_code: Optional[str] = None,
+    probe: Optional[Dict[str, Any]] = None,
+    threshold: int = CIRCUIT_BREAKER_THRESHOLD,
+) -> Dict[str, Any]:
+    """Count one consecutive InstaBox failure and open the circuit at threshold."""
+    moment = _resolve_now(now)
+    working = _normalize_state(json.loads(json.dumps(state)))
+    code = failure_code or classify_instabox_failure(probe)
+    failures = max(0, int(working.get("instabox_consecutive_failures", 0) or 0)) + 1
+    working["instabox_consecutive_failures"] = failures
+    working["instabox_last_failure_code"] = redact(code)
+    working["instabox_last_failure_at"] = to_iso(moment)
+    if failures >= int(threshold):
+        backoff = circuit_backoff_seconds(failures, threshold=threshold)
+        working["instabox_circuit_open"] = True
+        working["instabox_circuit_backoff_seconds"] = backoff
+        working["instabox_retry_after"] = to_iso(moment + timedelta(seconds=backoff))
+    else:
+        working["instabox_circuit_open"] = False
+        working["instabox_retry_after"] = None
+        working["instabox_circuit_backoff_seconds"] = 0
+    working["updated_at"] = to_iso(moment)
+    return working
+
+
+def reset_instabox_circuit(state: Dict[str, Any], *, now: Optional[Any] = None) -> Dict[str, Any]:
+    """Reset breaker counters after a successful InstaBox probe."""
+    moment = _resolve_now(now)
+    working = _normalize_state(json.loads(json.dumps(state)))
+    working["instabox_consecutive_failures"] = 0
+    working["instabox_circuit_open"] = False
+    working["instabox_retry_after"] = None
+    working["instabox_circuit_backoff_seconds"] = 0
+    working["instabox_last_failure_code"] = None
+    working["instabox_last_failure_at"] = None
+    working["updated_at"] = to_iso(moment)
+    return working
+
+
+def recovery_gap_info(
+    state: Dict[str, Any],
+    *,
+    now: Optional[Any] = None,
+    threshold_seconds: float = DEFAULT_RECOVERY_GAP_SECONDS,
+) -> Optional[Dict[str, Any]]:
+    """Return gap details when the last heartbeat is older than the threshold."""
+    moment = _resolve_now(now)
+    reference = parse_iso(state.get("last_checkpoint_at")) or parse_iso(state.get("updated_at"))
+    if reference is None:
+        return None
+    gap_seconds = int(round((moment - reference).total_seconds()))
+    if gap_seconds <= float(threshold_seconds):
+        return None
+    checkpoints = state.get("checkpoints")
+    last_checkpoint = None
+    if isinstance(checkpoints, list) and checkpoints:
+        candidate = checkpoints[-1]
+        if isinstance(candidate, dict):
+            last_checkpoint = dict(candidate)
+    return {
+        "recovery_gap_seconds": gap_seconds,
+        "last_heartbeat_at": to_iso(reference),
+        "threshold_seconds": int(threshold_seconds),
+        "last_verified_checkpoint": last_checkpoint,
+        "resume_cycle_count": int(state.get("cycle_count", 0) or 0),
+    }
+
+
 def detect_machine_cooldown(text: Any) -> bool:
     lowered = str(text or "").lower()
     if "machine_cooldown" in lowered:
@@ -661,6 +824,8 @@ def watchdog_decide(
     ``instabox_probe`` returns a dict such as ``{"ok": True}`` or
     ``{"ok": False, "code": "machine_cooldown", "retry_after_seconds": 900}``.
     Returns ``(new_state, decision)``. Never raises for cooldown responses.
+    Repeated InstaBox failures trip a circuit breaker and skip further probes
+    until the exponential backoff expires.
     """
     moment = _resolve_now(now)
     working = _normalize_state(json.loads(json.dumps(state)))
@@ -674,6 +839,32 @@ def watchdog_decide(
 
     previous = working.get("active_runner")
     stale_reason = "lease_expired_takeover" if previous in RUNNERS else "initial_takeover"
+
+    # Circuit breaker open: stay on GitHub Actions fallback and skip probing.
+    if circuit_open(working, moment):
+        if previous != "github_actions":
+            working = handoff(
+                working,
+                "github_actions",
+                now=moment,
+                reason="instabox_circuit_open",
+                shift_seconds=GITHUB_SHIFT_SECONDS,
+                lease_seconds=DEFAULT_LEASE_SECONDS,
+            )
+        return working, {
+            "action": "dispatch_github",
+            "reason": "instabox_circuit_open",
+            "from": previous,
+            "to": "github_actions",
+            "probe_skipped": True,
+            "instabox_circuit_open": True,
+            "instabox_retry_after": working.get("instabox_retry_after"),
+            "instabox_consecutive_failures": int(
+                working.get("instabox_consecutive_failures", 0) or 0
+            ),
+            "instabox_last_failure_code": working.get("instabox_last_failure_code"),
+            "lease_expires_at": working.get("lease_expires_at"),
+        }
 
     probe: Dict[str, Any]
     if instabox_probe is None:
@@ -690,6 +881,7 @@ def watchdog_decide(
     )
     if probe.get("ok") and not cooldown_active(working, moment):
         target = "instabox"
+        working = reset_instabox_circuit(working, now=moment)
         working = handoff(
             working,
             target,
@@ -704,12 +896,20 @@ def watchdog_decide(
             "from": previous,
             "to": target,
             "lease_expires_at": working.get("lease_expires_at"),
+            "instabox_circuit_open": False,
+            "instabox_consecutive_failures": 0,
+            "instabox_retry_after": None,
         }
 
+    failure_code = classify_instabox_failure(probe)
     if detect_machine_cooldown(probe_text) or str(probe.get("code", "")) == "machine_cooldown":
+        failure_code = "machine_cooldown"
         retry = probe.get("retry_after_seconds")
         if not retry:
             retry = parse_retry_after_seconds(probe_text) or DEFAULT_COOLDOWN_SECONDS
+        working = record_instabox_failure(
+            working, now=moment, failure_code=failure_code, probe=probe
+        )
         working = handoff(
             working,
             "instabox",
@@ -732,22 +932,42 @@ def watchdog_decide(
             "to": "github_actions",
             "retry_after_seconds": int(retry),
             "cooldown_until": working.get("cooldown_until"),
+            "instabox_circuit_open": bool(working.get("instabox_circuit_open")),
+            "instabox_retry_after": working.get("instabox_retry_after"),
+            "instabox_consecutive_failures": int(
+                working.get("instabox_consecutive_failures", 0) or 0
+            ),
+            "failure_code": failure_code,
         }
 
+    working = record_instabox_failure(
+        working, now=moment, failure_code=failure_code, probe=probe
+    )
+    circuit_tripped = bool(working.get("instabox_circuit_open"))
+    reason = "instabox_circuit_open" if circuit_tripped else "instabox_unavailable"
     working = handoff(
         working,
         "github_actions",
         now=moment,
-        reason="instabox_unavailable",
+        reason=reason,
         shift_seconds=GITHUB_SHIFT_SECONDS,
         lease_seconds=DEFAULT_LEASE_SECONDS,
     )
     return working, {
         "action": "dispatch_github",
-        "reason": "instabox_unavailable",
+        "reason": reason,
         "from": previous,
         "to": "github_actions",
         "probe_code": str(probe.get("code", "unavailable")),
+        "failure_code": failure_code,
+        "instabox_circuit_open": circuit_tripped,
+        "instabox_consecutive_failures": int(
+            working.get("instabox_consecutive_failures", 0) or 0
+        ),
+        "instabox_retry_after": working.get("instabox_retry_after"),
+        "instabox_circuit_backoff_seconds": int(
+            working.get("instabox_circuit_backoff_seconds", 0) or 0
+        ),
         "lease_expires_at": working.get("lease_expires_at"),
     }
 
