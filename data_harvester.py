@@ -37,6 +37,68 @@ HOLDOUT_BASENAMES = frozenset(
 DEFAULT_SHARD_MAX_LINES = 200
 DEFAULT_MAX_HASHES = 4000
 DEFAULT_MAX_CONTEXT_RECORDS = 512
+DEFAULT_SIGNAL_WINDOW = 40
+DEFAULT_UNKNOWN_CEILING = 0.85
+SIGNAL_OUTCOMES = frozenset({"proved", "disproved_with_counterexample"})
+PRIORITY_TASK_FAMILIES: Dict[str, List[str]] = {
+    "stdlib_exact": ["rational_identity", "exact_fraction", "algebra_sample"],
+    "z3-solver": ["smt_lia", "rational_identity", "smt_bv"],
+    "sympy": ["exact_symbolic", "algebra_sample"],
+    "egraph_engine": ["equivalence_saturation", "algebra_sample"],
+    "pint": ["unit_check", "unit_scaled"],
+}
+
+
+def signal_monitor(
+    outcomes: Sequence[str],
+    *,
+    window: int = DEFAULT_SIGNAL_WINDOW,
+    unknown_ceiling: float = DEFAULT_UNKNOWN_CEILING,
+) -> Dict[str, Any]:
+    """Rolling-window signal monitor for harvested outcomes.
+
+    Emits ``signal_starvation_warning`` when the share of
+    ``unknown_undecidable`` in the last ``window`` outcomes exceeds
+    ``unknown_ceiling`` and lists deterministic solvable task families to
+    prioritize on the next cycle. Never fabricates signal.
+    """
+    recent = [str(item) for item in list(outcomes)[-max(1, int(window)) :]]
+    total = len(recent)
+    counts: Dict[str, int] = {}
+    for outcome in recent:
+        counts[outcome] = counts.get(outcome, 0) + 1
+    unknown = int(counts.get("unknown_undecidable", 0))
+    signal = sum(int(counts.get(o, 0)) for o in SIGNAL_OUTCOMES)
+    unknown_ratio = round(unknown / total, 4) if total else 0.0
+    signal_ratio = round(signal / total, 4) if total else 0.0
+    entropy = 0.0
+    if total:
+        import math
+
+        for count in counts.values():
+            p = count / total
+            if p > 0:
+                entropy -= p * math.log2(p)
+    starvation = bool(total > 0 and unknown_ratio > float(unknown_ceiling))
+    priority: List[str] = []
+    if starvation or total == 0:
+        for families in PRIORITY_TASK_FAMILIES.values():
+            for family in families:
+                if family not in priority:
+                    priority.append(family)
+        priority = priority[:10]
+    return {
+        "window": max(1, int(window)),
+        "unknown_ceiling": float(unknown_ceiling),
+        "sample_count": total,
+        "counts": counts,
+        "signal_samples": signal,
+        "signal_rate": signal_ratio,
+        "abstention_ratio": unknown_ratio,
+        "outcome_entropy_bits": round(entropy, 4),
+        "signal_starvation_warning": starvation,
+        "priority_task_families": priority,
+    }
 REQUIRED_FIELDS: Tuple[str, ...] = (
     "domain",
     "variant",
@@ -146,6 +208,8 @@ class Harvester:
         max_context_records: int = DEFAULT_MAX_CONTEXT_RECORDS,
         max_records: Optional[int] = None,
         dry_run: bool = False,
+        signal_window: int = DEFAULT_SIGNAL_WINDOW,
+        unknown_ceiling: float = DEFAULT_UNKNOWN_CEILING,
     ) -> None:
         self.repo_root = Path(repo_root) if repo_root is not None else ROOT
         self.harvest_dir = self.repo_root / "data" / "harvested"
@@ -155,6 +219,8 @@ class Harvester:
         self.max_context_records = max(16, int(max_context_records))
         self.max_records = int(max_records) if max_records is not None else None
         self.dry_run = bool(dry_run)
+        self.signal_window = max(1, int(signal_window))
+        self.unknown_ceiling = float(unknown_ceiling)
         self._context: List[Dict[str, Any]] = []
 
     def _load_index(self) -> Dict[str, Any]:
@@ -240,6 +306,9 @@ class Harvester:
         totals = dict(index["totals"])
         totals.setdefault("by_outcome", {})
         shards: List[Dict[str, Any]] = list(index.get("shards") or [])
+        outcome_window: List[str] = [
+            str(item) for item in (index.get("outcome_window") or []) if item is not None
+        ]
         shard_name = f"shard-{len(shards) + 1:05d}.jsonl"
         shard_path = self.harvest_dir / shard_name
         pending_lines: List[str] = []
@@ -312,6 +381,9 @@ class Harvester:
                 new_records += 1
                 totals["harvested_records"] = int(totals.get("harvested_records", 0)) + 1
                 outcome = normalized["outcome"]
+                outcome_window.append(str(outcome))
+                if len(outcome_window) > self.signal_window:
+                    outcome_window = outcome_window[-self.signal_window :]
                 by_outcome = dict(totals.get("by_outcome") or {})
                 by_outcome[outcome] = int(by_outcome.get(outcome, 0)) + 1
                 totals["by_outcome"] = by_outcome
@@ -333,6 +405,11 @@ class Harvester:
                     flush_shard()
         flush_shard()
 
+        monitor = signal_monitor(
+            outcome_window,
+            window=self.signal_window,
+            unknown_ceiling=self.unknown_ceiling,
+        )
         index.update(
             {
                 "version": 1,
@@ -342,6 +419,8 @@ class Harvester:
                 "seen_hashes": seen[-self.max_hashes :],
                 "shards": shards[-200:],
                 "totals": totals,
+                "outcome_window": outcome_window[-self.signal_window :],
+                "signal_monitor": monitor,
                 "last_run": {
                     "streams": [Path(p).as_posix() for p in paths],
                     "new_records": new_records,
@@ -365,6 +444,9 @@ class Harvester:
             "axiom_violations": int(totals.get("axiom_violations", 0)),
             "counterexamples": int(totals.get("counterexamples", 0)),
             "by_outcome": dict(totals.get("by_outcome") or {}),
+            "signal_monitor": monitor,
+            "signal_starvation_warning": monitor["signal_starvation_warning"],
+            "priority_task_families": list(monitor["priority_task_families"]),
             "dry_run": self.dry_run,
         }
 

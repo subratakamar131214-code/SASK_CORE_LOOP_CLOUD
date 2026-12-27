@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "schema_version": 1,
+  "environment": "sask-loop-core-cloud",
+  "os": "linux",
+  "python": "3.13.5",
+  "pip": "25.1.1",
+  "user_site_packages": "/data/home/.local/lib/python3.13/site-packages",
+  "install_mode": "PEP 668 managed; use --user --break-system-packages",
+  "packages": {
+    "z3-solver": "5.5.0.0",
+    "sympy": "1.14.0",
+    "pint": "0.26.2"
+  },
+  "recovery_command": "python3 -m pip install --user --break-system-packages --no-cache-dir z3-solver==5.5.0.0 sympy==1.14.0 pint==0.26.2",
+  "recovery_note": "Run only when status is missing_package or version_drift; routine heartbeats never reinstall."
+}

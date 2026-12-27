@@ -33,6 +33,29 @@ EXTENDED_KEYS = (
     "adapter_type_queued",
     "rss_mb_peak",
     "solver_gaps_detected",
+    "signal_starvation_warning",
+    "signal_rate_window",
+    "abstention_ratio",
+    "outcome_entropy_bits",
+    "priority_task_families",
+    "sft_samples_built",
+    "preference_pairs_built",
+    "active_adapter",
+    "previous_known_good_adapter",
+    "rollback_reason",
+    "translation_semantic_mismatch",
+    "instabox_solver_env_status",
+    "instabox_solver_env_ok",
+    "free_disk_mb",
+    "disk_usage_pct",
+    "inode_usage_pct",
+    "storage_pressure_warning",
+    "quota_backoff_warning",
+    "github_rate_limit_warning",
+    "instabox_rate_limit_warning",
+    "github_auth_warning",
+    "instabox_auth_warning",
+    "log_sizes",
 )
 
 
@@ -95,6 +118,26 @@ def collect_extended_telemetry(
     measured_peak = (
         round(float(rss_mb_peak), 3) if rss_mb_peak is not None else peak_rss_mb()
     )
+    monitor = harvest_index.get("signal_monitor")
+    if not isinstance(monitor, dict):
+        try:
+            from data_harvester import signal_monitor as build_monitor
+
+            monitor = build_monitor(list(harvest_index.get("outcome_window") or []))
+        except Exception:
+            monitor = {}
+    try:
+        import translation_parity
+
+        parity = translation_parity.run_parity_checks(root)
+    except Exception:
+        parity = {}
+    try:
+        import ops_headroom
+
+        headroom = ops_headroom.headroom_summary(root)
+    except Exception:
+        headroom = {}
 
     return {
         "tools_used": tools_used,
@@ -113,6 +156,37 @@ def collect_extended_telemetry(
         "adapter_type_queued": str(trigger_state.get("adapter_type_queued", "none") or "none"),
         "rss_mb_peak": measured_peak,
         "solver_gaps_detected": len(gaps),
+        "signal_starvation_warning": bool(monitor.get("signal_starvation_warning", False)),
+        "signal_rate_window": float(monitor.get("signal_rate", 0.0) or 0.0),
+        "abstention_ratio": float(monitor.get("abstention_ratio", 0.0) or 0.0),
+        "outcome_entropy_bits": float(monitor.get("outcome_entropy_bits", 0.0) or 0.0),
+        "priority_task_families": list(monitor.get("priority_task_families") or []),
+        "sft_samples_built": int(trigger_state.get("sft_samples_built", 0) or 0),
+        "preference_pairs_built": int(trigger_state.get("preference_pairs_built", 0) or 0),
+        "active_adapter": str(trigger_state.get("active_adapter", "base") or "base"),
+        "previous_known_good_adapter": str(
+            trigger_state.get("previous_known_good_adapter", "base") or "base"
+        ),
+        "rollback_reason": trigger_state.get("rollback_reason"),
+        "translation_semantic_mismatch": bool(
+            parity.get("translation_semantic_mismatch", False)
+        ),
+        "instabox_solver_env_status": str(
+            headroom.get("instabox_solver_env_status", "ok") or "ok"
+        ),
+        "instabox_solver_env_ok": bool(headroom.get("instabox_solver_env_ok", True)),
+        "free_disk_mb": headroom.get("free_disk_mb"),
+        "disk_usage_pct": headroom.get("disk_usage_pct"),
+        "inode_usage_pct": headroom.get("inode_usage_pct"),
+        "storage_pressure_warning": bool(headroom.get("storage_pressure_warning", False)),
+        "quota_backoff_warning": bool(headroom.get("quota_backoff_warning", False)),
+        "github_rate_limit_warning": bool(headroom.get("github_rate_limit_warning", False)),
+        "instabox_rate_limit_warning": bool(
+            headroom.get("instabox_rate_limit_warning", False)
+        ),
+        "github_auth_warning": bool(headroom.get("github_auth_warning", False)),
+        "instabox_auth_warning": bool(headroom.get("instabox_auth_warning", False)),
+        "log_sizes": dict(headroom.get("log_sizes") or {}),
     }
 
 

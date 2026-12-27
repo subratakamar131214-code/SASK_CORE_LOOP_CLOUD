@@ -46,5 +46,20 @@
       "dora",
       "none"
     ]
+  },
+  "regression_contract": {
+    "smoke_eval_set": "data/training/smoke_eval.jsonl",
+    "min_verified_pass_rate": 0.6,
+    "max_regression_vs_base": 0.05,
+    "max_abstention_rate": 0.5,
+    "unit_validity_floor": 0.9,
+    "required_solver_contracts": [
+      "solve",
+      "check_witness"
+    ]
+  },
+  "seeding": {
+    "max_sft_samples": 24,
+    "max_preference_pairs": 16
   }
 }

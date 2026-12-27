@@ -84,6 +84,18 @@ DEFAULT_VARIANTS_CONFIG: Dict[str, Any] = {
         "default_type": "lora",
         "allowed_types": ["lora", "dora", "none"],
     },
+    "regression_contract": {
+        "smoke_eval_set": "data/training/smoke_eval.jsonl",
+        "min_verified_pass_rate": 0.6,
+        "max_regression_vs_base": 0.05,
+        "max_abstention_rate": 0.5,
+        "unit_validity_floor": 0.9,
+        "required_solver_contracts": ["solve", "check_witness"],
+    },
+    "seeding": {
+        "max_sft_samples": 24,
+        "max_preference_pairs": 16,
+    },
 }
 
 DEFAULT_CANDIDATES_CONFIG: Dict[str, Any] = {
@@ -305,9 +317,20 @@ class TrainingPipeline:
     # ------------------------------------------------------------------
 
     def _load_state(self) -> Dict[str, Any]:
+        defaults = {
+            "active_adapter": "base",
+            "previous_known_good_adapter": "base",
+            "rollback_reason": None,
+            "adapter_history": [],
+            "regression_contract_state": {},
+            "sft_samples_built": 0,
+            "preference_pairs_built": 0,
+        }
         try:
             payload = json.loads(self.state_path.read_text(encoding="utf-8"))
             if isinstance(payload, dict):
+                for key, value in defaults.items():
+                    payload.setdefault(key, value)
                 return payload
         except (OSError, ValueError, TypeError):
             pass
@@ -326,6 +349,11 @@ class TrainingPipeline:
             "outcome_counts": {},
             "trigger_block_reason": "insufficient_samples",
             "last_reward_shape": {},
+            "active_adapter": "base",
+            "previous_known_good_adapter": "base",
+            "rollback_reason": None,
+            "adapter_history": [],
+            "regression_contract_state": {},
         }
 
     def log_rlvr_samples(self, samples: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
@@ -457,6 +485,256 @@ class TrainingPipeline:
             atomic_write_json(self.state_path, state, indent=2, sort_keys=True)
         return state
 
+    # ------------------------------------------------------------------
+    # SFT/preference seeding
+    # ------------------------------------------------------------------
+
+    def seed_sft_preference(
+        self,
+        *,
+        max_sft: Optional[int] = None,
+        max_preference: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Write a minimal holdout-isolated SFT/preference set under data/training/."""
+        seeding = self.variants_config.get("seeding") or {}
+        sft_limit = int(max_sft if max_sft is not None else seeding.get("max_sft_samples", 24))
+        pref_limit = int(
+            max_preference
+            if max_preference is not None
+            else seeding.get("max_preference_pairs", 16)
+        )
+        sft = self.build_samples("sft", limit=max(0, sft_limit))
+        preference = self.build_samples("preference", limit=max(0, pref_limit))
+        sft_path = self.training_dir / "sft_samples.jsonl"
+        pref_path = self.training_dir / "preference_pairs.jsonl"
+        if not self.dry_run:
+            from atomic_state import atomic_write_text
+
+            atomic_write_text(
+                sft_path,
+                "\n".join(json.dumps(s, sort_keys=True, default=str) for s in sft)
+                + ("\n" if sft else ""),
+            )
+            atomic_write_text(
+                pref_path,
+                "\n".join(json.dumps(s, sort_keys=True, default=str) for s in preference)
+                + ("\n" if preference else ""),
+            )
+        state = self._load_state()
+        state["sft_samples_built"] = len(sft)
+        state["preference_pairs_built"] = len(preference)
+        self._update_trigger(state)
+        state["updated_at"] = _utc_now()
+        if not self.dry_run:
+            atomic_write_json(self.state_path, state, indent=2, sort_keys=True)
+        return {
+            "ok": True,
+            "holdout_excluded": True,
+            "sft_samples": len(sft),
+            "preference_pairs": len(preference),
+            "sft_path": sft_path.relative_to(self.repo_root).as_posix(),
+            "preference_path": pref_path.relative_to(self.repo_root).as_posix(),
+            "sft_samples_built": len(sft),
+            "preference_pairs_built": len(preference),
+            "signal_floor_met": bool(state.get("signal_floor_met", False)),
+            "dry_run": self.dry_run,
+        }
+
+    # ------------------------------------------------------------------
+    # Adapter regression contract & atomic rollback pointer
+    # ------------------------------------------------------------------
+
+    def regression_contract(self) -> Dict[str, Any]:
+        contract = self.variants_config.get("regression_contract")
+        if not isinstance(contract, dict):
+            contract = DEFAULT_VARIANTS_CONFIG["regression_contract"]
+        merged = dict(DEFAULT_VARIANTS_CONFIG["regression_contract"])
+        merged.update(contract)
+        return merged
+
+    def smoke_eval_path(self) -> Path:
+        relative = str(self.regression_contract().get("smoke_eval_set") or "data/training/smoke_eval.jsonl")
+        path = self.repo_root / relative
+        if _is_holdout_path(path):
+            raise PermissionError("smoke eval set must not reference a holdout path")
+        return path
+
+    def ensure_smoke_eval_set(self, *, limit: int = 12) -> Dict[str, Any]:
+        """Write a fixed non-holdout smoke eval set from verified harvested rows."""
+        path = self.smoke_eval_path()
+        cases: List[Dict[str, Any]] = []
+        seen_prompts: set[str] = set()
+        for record in iter_harvested_records(self.repo_root):
+            outcome = str(record.get("outcome") or "unknown_undecidable")
+            if outcome not in ("proved", "disproved_with_counterexample"):
+                continue
+            prompt = str(
+                record.get("prompt")
+                or record.get("id")
+                or f"{record.get('domain')}/{record.get('variant')}"
+            )
+            if prompt in seen_prompts:
+                continue
+            seen_prompts.add(prompt)
+            cases.append(
+                {
+                    "id": prompt,
+                    "domain": record.get("domain"),
+                    "variant": record.get("variant"),
+                    "expected_outcome": outcome,
+                    "logic_system": record.get("logic_system"),
+                    "trusted_base": record.get("trusted_base"),
+                }
+            )
+            if len(cases) >= max(1, int(limit)):
+                break
+        cases.sort(key=lambda item: str(item.get("id")))
+        if not self.dry_run:
+            from atomic_state import atomic_write_text
+
+            atomic_write_text(
+                path,
+                "\n".join(json.dumps(case, sort_keys=True, default=str) for case in cases)
+                + ("\n" if cases else ""),
+            )
+        return {
+            "path": path.relative_to(self.repo_root).as_posix(),
+            "cases": len(cases),
+            "holdout_excluded": True,
+            "dry_run": self.dry_run,
+        }
+
+    def check_adapter_regression(
+        self,
+        candidate_metrics: Mapping[str, Any],
+        base_metrics: Optional[Mapping[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Mandatory pre-promotion regression contract (version checks are not enough)."""
+        contract = self.regression_contract()
+        violations: List[str] = []
+        required_numeric = (
+            "verified_pass_rate",
+            "abstention_rate",
+            "unit_validity",
+        )
+        values: Dict[str, float] = {}
+        for key in required_numeric:
+            raw = candidate_metrics.get(key)
+            if raw is None:
+                violations.append(f"missing_metric:{key}")
+                continue
+            try:
+                values[key] = float(raw)
+            except (TypeError, ValueError):
+                violations.append(f"invalid_metric:{key}")
+        if "verified_pass_rate" in values:
+            floor = float(contract.get("min_verified_pass_rate", 0.6))
+            if values["verified_pass_rate"] < floor:
+                violations.append("verified_pass_rate_below_floor")
+        if "abstention_rate" in values:
+            ceiling = float(contract.get("max_abstention_rate", 0.5))
+            if values["abstention_rate"] > ceiling:
+                violations.append("abstention_rate_exceeded")
+        if "unit_validity" in values:
+            unit_floor = float(contract.get("unit_validity_floor", 0.9))
+            if values["unit_validity"] < unit_floor:
+                violations.append("unit_validity_below_floor")
+        if base_metrics is not None:
+            try:
+                base_rate = float(base_metrics.get("verified_pass_rate"))
+                cand_rate = values.get("verified_pass_rate")
+                max_regression = float(contract.get("max_regression_vs_base", 0.05))
+                if cand_rate is not None and (base_rate - cand_rate) > max_regression:
+                    violations.append("regression_vs_base_exceeded")
+            except (TypeError, ValueError):
+                violations.append("invalid_base_metrics")
+        if candidate_metrics.get("solver_contracts_ok") is False:
+            violations.append("solver_call_contract_broken")
+        smoke = self.smoke_eval_path()
+        if not smoke.is_file() and not self.dry_run:
+            self.ensure_smoke_eval_set()
+        if not smoke.is_file() and not self.dry_run:
+            violations.append("smoke_eval_set_missing")
+        return {
+            "passed": not violations,
+            "violations": violations,
+            "contract": contract,
+            "metrics": dict(candidate_metrics),
+            "base_metrics": dict(base_metrics) if base_metrics is not None else None,
+            "smoke_eval_set": smoke.relative_to(self.repo_root).as_posix(),
+        }
+
+    def promote_adapter(
+        self,
+        adapter_type: str,
+        candidate_metrics: Mapping[str, Any],
+        base_metrics: Optional[Mapping[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Atomic adapter promotion with automatic rollback to the last good pointer."""
+        normalized = str(adapter_type).strip().lower()
+        if normalized in ("", "base"):
+            normalized = "base"
+        state = self._load_state()
+        previous_active = str(state.get("active_adapter") or "base")
+        check = self.check_adapter_regression(candidate_metrics, base_metrics)
+        history = list(state.get("adapter_history") or [])[-19:]
+        if check["passed"]:
+            state["previous_known_good_adapter"] = previous_active
+            state["active_adapter"] = normalized
+            state["rollback_reason"] = None
+            event = "promoted"
+        else:
+            # Failed candidate never becomes active. Keep the current known-good
+            # adapter; if the failing candidate is the active one, roll back.
+            if previous_active == normalized:
+                state["active_adapter"] = str(state.get("previous_known_good_adapter") or "base")
+            else:
+                state["active_adapter"] = previous_active or "base"
+            state["rollback_reason"] = "regression_contract_failed:" + ",".join(check["violations"])
+            event = "auto_rollback"
+        history.append(
+            {
+                "at": _utc_now(),
+                "event": event,
+                "from": previous_active,
+                "to": state.get("active_adapter"),
+                "adapter_type": normalized,
+                "violations": list(check["violations"]),
+            }
+        )
+        state["adapter_history"] = history
+        state["regression_contract_state"] = check
+        state["adapter_type_queued"] = (
+            normalized if check["passed"] and normalized in ("lora", "dora") else state.get("adapter_type_queued", "none")
+        )
+        state["updated_at"] = _utc_now()
+        if not self.dry_run:
+            atomic_write_json(self.state_path, state, indent=2, sort_keys=True)
+        return {"ok": True, "state": state, "contract": check, "event": event}
+
+    def rollback_adapter(self, reason: str) -> Dict[str, Any]:
+        """Atomically restore the previous known-good adapter pointer."""
+        state = self._load_state()
+        previous_active = str(state.get("active_adapter") or "base")
+        target = str(state.get("previous_known_good_adapter") or "base")
+        state["active_adapter"] = target
+        state["rollback_reason"] = str(reason or "manual_rollback")
+        history = list(state.get("adapter_history") or [])[-19:]
+        history.append(
+            {
+                "at": _utc_now(),
+                "event": "rollback",
+                "from": previous_active,
+                "to": target,
+                "reason": state["rollback_reason"],
+            }
+        )
+        state["adapter_history"] = history
+        state["updated_at"] = _utc_now()
+        if not self.dry_run:
+            atomic_write_json(self.state_path, state, indent=2, sort_keys=True)
+        return {"ok": True, "state": state, "event": "rollback"}
+
     def run(self, *, limit: Optional[int] = None, preferred_adapter: str = "lora") -> Dict[str, Any]:
         sft = self.build_samples("sft", limit=limit)
         preference = self.build_samples("preference", limit=limit)
@@ -480,6 +758,9 @@ class TrainingPipeline:
             "adapter_trigger_ready": bool(state.get("adapter_trigger_ready", False)),
             "adapter_type_queued": str(state.get("adapter_type_queued", "none")),
             "trigger_block_reason": state.get("trigger_block_reason"),
+            "active_adapter": str(state.get("active_adapter", "base")),
+            "previous_known_good_adapter": str(state.get("previous_known_good_adapter", "base")),
+            "rollback_reason": state.get("rollback_reason"),
             "dry_run": self.dry_run,
         }
 
@@ -613,10 +894,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--limit", type=int, default=None)
     parser.add_argument("--preferred-adapter", choices=["lora", "dora", "none"], default="lora")
+    parser.add_argument("--seed-sft-preference", action="store_true")
+    parser.add_argument("--ensure-smoke-eval", action="store_true")
     args = parser.parse_args(list(argv) if argv is not None else None)
-    summary = TrainingPipeline(args.repo_root, dry_run=args.dry_run).run(
-        limit=args.limit, preferred_adapter=args.preferred_adapter
-    )
+    pipeline = TrainingPipeline(args.repo_root, dry_run=args.dry_run)
+    if args.seed_sft_preference:
+        summary = pipeline.seed_sft_preference()
+    elif args.ensure_smoke_eval:
+        summary = pipeline.ensure_smoke_eval_set()
+    else:
+        summary = pipeline.run(limit=args.limit, preferred_adapter=args.preferred_adapter)
     print(json.dumps(summary, indent=2, default=str))
     return 0
 

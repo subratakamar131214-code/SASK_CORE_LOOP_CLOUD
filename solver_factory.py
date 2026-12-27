@@ -62,7 +62,11 @@ DIAGNOSTIC_FIELDS: Tuple[str, ...] = (
     "remediation",
     "actionable",
     "maturity_tier",
+    "deferred",
+    "defer_reason",
 )
+ESCALATION_COUNTER_KEY = "requires_sat_cp_sat_over_z3"
+DEFERRED_PACKAGES: Tuple[str, ...] = ("python-sat", "ortools")
 
 
 def classify_gap(
@@ -202,12 +206,18 @@ def record_gaps(
     repo_root: Optional[Path | str] = None,
     cap: int = MAX_GAPS,
     dry_run: bool = False,
+    escalation_increment: int = 0,
 ) -> Dict[str, Any]:
     """Dedupe gaps by ``domain|variant|reason`` and persist atomically."""
     root = Path(repo_root) if repo_root is not None else ROOT
     path = root / GAPS_RELATIVE
     _assert_not_protected(path)
     payload = _load_gaps(path)
+    counters = payload.get("escalation_counters")
+    counters = dict(counters) if isinstance(counters, Mapping) else {}
+    counters[ESCALATION_COUNTER_KEY] = int(counters.get(ESCALATION_COUNTER_KEY, 0) or 0) + max(
+        0, int(escalation_increment)
+    )
     existing: Dict[str, Dict[str, Any]] = {}
     for item in payload.get("gaps", []):
         if not isinstance(item, Mapping):
@@ -265,11 +275,17 @@ def record_gaps(
         "capped": max(1, int(cap)),
         "gaps": ordered,
         "total_detected": len(ordered),
+        "escalation_counters": counters,
         "updated_at": _utc_now(),
     }
     if not dry_run:
         atomic_write_json(path, result, indent=2, sort_keys=True)
-    return {"added": added, "total": len(ordered), "payload": result}
+    return {
+        "added": added,
+        "total": len(ordered),
+        "payload": result,
+        "escalation_counters": counters,
+    }
 
 
 def detect_gaps(
@@ -289,14 +305,31 @@ def detect_gaps(
         if (domain, variant) in covered:
             continue
         diagnostic = classify_gap(domain, variant, snap)
-        gaps.append(
-            {
-                "domain": domain,
-                "variant": variant,
-                "reason": diagnostic["root_cause"],
-                **diagnostic,
-            }
+        gap = {
+            "domain": domain,
+            "variant": variant,
+            "reason": diagnostic["root_cause"],
+            **diagnostic,
+        }
+        reason = str(gap.get("reason") or "")
+        if any(reason == f"optional_package_missing:{pkg}" for pkg in DEFERRED_PACKAGES):
+            gap["deferred"] = True
+            gap["defer_reason"] = "demand_driven_optional_install"
+        gaps.append(gap)
+    z3_entry = next(
+        (e for e in (snap.get("backends") or []) if e.get("name") == "z3-solver"),
+        None,
+    )
+    z3_available = bool(z3_entry and z3_entry.get("available"))
+    sat_cp_sat_demand = sum(
+        1
+        for gap in gaps
+        if any(
+            str(gap.get("reason") or "") == f"optional_package_missing:{pkg}"
+            for pkg in DEFERRED_PACKAGES
         )
+    )
+    escalation_increment = sat_cp_sat_demand if z3_available else 0
     synthesized: List[Dict[str, Any]] = []
     if gaps and synthesize:
         for gap in gaps:
@@ -319,11 +352,22 @@ def detect_gaps(
             gap["synthesized"] = bool(outcome.get("registered"))
             if outcome.get("registered"):
                 synthesized.append(outcome)
-    logged = record_gaps(gaps, repo_root=repo_root, cap=cap, dry_run=dry_run)
+    logged = record_gaps(
+        gaps,
+        repo_root=repo_root,
+        cap=cap,
+        dry_run=dry_run,
+        escalation_increment=escalation_increment,
+    )
+    counters = dict(logged.get("escalation_counters") or {})
     return {
         "gaps_detected": len(gaps),
         "gaps_added": logged["added"],
         "gaps_total": logged["total"],
+        "escalation_counters": counters,
+        ESCALATION_COUNTER_KEY: int(counters.get(ESCALATION_COUNTER_KEY, 0) or 0),
+        "z3_available": z3_available,
+        "deferred_optional_packages": list(DEFERRED_PACKAGES),
         "synthesized": synthesized,
         "registered_count": len(synthesized),
         "dry_run": dry_run,
