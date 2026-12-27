@@ -194,6 +194,12 @@ class TestEngineerHealthFields(unittest.TestCase):
             self.assertIn("artifacts_accepted_24h", record["metrics"])
             self.assertIn("toy_pass_rate", record["metrics"])
             self.assertIn("repeat_failure_signature", record["metrics"])
+            self.assertIn("non_trivial_passed_24h", record)
+            self.assertIn("instabox_circuit", record)
+            self.assertIn("non_trivial_passed_24h", record["metrics"])
+            self.assertIn("instabox_circuit", record["metrics"])
+            self.assertFalse(record["instabox_circuit"]["open"])
+            self.assertEqual(record["instabox_circuit"]["consecutive_failures"], 0)
 
 
 if __name__ == "__main__":

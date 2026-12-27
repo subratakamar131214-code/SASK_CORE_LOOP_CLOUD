@@ -66,6 +66,30 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def _instabox_circuit_snapshot(root: Path) -> Dict[str, Any]:
+    """Read-only InstaBox circuit-breaker snapshot for telemetry records."""
+    default: Dict[str, Any] = {
+        "open": False,
+        "consecutive_failures": 0,
+        "retry_after": None,
+        "last_failure_code": None,
+        "backoff_seconds": 0,
+    }
+    try:
+        payload = json.loads((Path(root) / "state" / "relay_state.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return default
+    if not isinstance(payload, dict):
+        return default
+    return {
+        "open": bool(payload.get("instabox_circuit_open", False)),
+        "consecutive_failures": int(payload.get("instabox_consecutive_failures", 0) or 0),
+        "retry_after": payload.get("instabox_retry_after"),
+        "last_failure_code": payload.get("instabox_last_failure_code"),
+        "backoff_seconds": int(payload.get("instabox_circuit_backoff_seconds", 0) or 0),
+    }
+
+
 def _digest(value: Any) -> str:
     return hashlib.sha256(
         json.dumps(value, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
@@ -357,10 +381,15 @@ class EngineeringEngine:
         metrics["artifacts_accepted_24h"] = health["artifacts_accepted_24h"]
         metrics["toy_pass_rate"] = health["toy_pass_rate"]
         metrics["repeat_failure_signature"] = health["repeat_failure_signature"]
+        circuit = _instabox_circuit_snapshot(self.repo_root)
+        metrics["non_trivial_passed_24h"] = health["artifacts_accepted_24h"]
+        metrics["instabox_circuit"] = circuit
         record["metrics"] = dict(metrics)
         record["artifacts_accepted_24h"] = health["artifacts_accepted_24h"]
         record["toy_pass_rate"] = health["toy_pass_rate"]
         record["repeat_failure_signature"] = health["repeat_failure_signature"]
+        record["non_trivial_passed_24h"] = health["artifacts_accepted_24h"]
+        record["instabox_circuit"] = circuit
         try:
             ledger = self.repo_root / "cycle_telemetry.jsonl"
             ledger.parent.mkdir(parents=True, exist_ok=True)
