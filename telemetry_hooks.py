@@ -34,6 +34,9 @@ EXTENDED_KEYS = (
     "rss_mb_peak",
     "solver_gaps_detected",
     "signal_starvation_warning",
+    "signal_samples",
+    "signal_floor_met",
+    "trigger_block_reason",
     "signal_rate_window",
     "abstention_ratio",
     "outcome_entropy_bits",
@@ -56,6 +59,7 @@ EXTENDED_KEYS = (
     "github_auth_warning",
     "instabox_auth_warning",
     "log_sizes",
+    "requires_sat_cp_sat_over_z3",
 )
 
 
@@ -110,6 +114,11 @@ def collect_extended_telemetry(
 
     gap_state = _read_json(root / "state" / "solver_gaps.json")
     gaps = gap_state.get("gaps") if isinstance(gap_state.get("gaps"), list) else []
+    escalation_counters = (
+        gap_state.get("escalation_counters")
+        if isinstance(gap_state.get("escalation_counters"), dict)
+        else {}
+    )
     branch_state = _read_json(root / "state" / "lookahead_branches.json")
     branch_totals = branch_state.get("totals") if isinstance(branch_state.get("totals"), dict) else {}
     harvest_index = _read_json(root / "data" / "harvested" / "index.json")
@@ -157,6 +166,9 @@ def collect_extended_telemetry(
         "rss_mb_peak": measured_peak,
         "solver_gaps_detected": len(gaps),
         "signal_starvation_warning": bool(monitor.get("signal_starvation_warning", False)),
+        "signal_samples": int(trigger_state.get("signal_samples", 0) or 0),
+        "signal_floor_met": bool(trigger_state.get("signal_floor_met", False)),
+        "trigger_block_reason": trigger_state.get("trigger_block_reason"),
         "signal_rate_window": float(monitor.get("signal_rate", 0.0) or 0.0),
         "abstention_ratio": float(monitor.get("abstention_ratio", 0.0) or 0.0),
         "outcome_entropy_bits": float(monitor.get("outcome_entropy_bits", 0.0) or 0.0),
@@ -187,6 +199,9 @@ def collect_extended_telemetry(
         "github_auth_warning": bool(headroom.get("github_auth_warning", False)),
         "instabox_auth_warning": bool(headroom.get("instabox_auth_warning", False)),
         "log_sizes": dict(headroom.get("log_sizes") or {}),
+        "requires_sat_cp_sat_over_z3": int(
+            escalation_counters.get("requires_sat_cp_sat_over_z3", 0) or 0
+        ),
     }
 
 
