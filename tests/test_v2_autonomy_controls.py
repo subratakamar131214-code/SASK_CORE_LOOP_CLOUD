@@ -68,6 +68,35 @@ class TestSignalMonitorAndSeeding(unittest.TestCase):
         self.assertTrue(summary2["signal_starvation_warning"])
         self.assertGreater(len(summary2["priority_task_families"]), 0)
 
+    def test_verified_preference_pair_fallback_across_same_group(self) -> None:
+        _write_jsonl(
+            self.root / "data" / "harvested" / "shard-00001.jsonl",
+            [
+                {
+                    "id": "ok1",
+                    "domain": "algebra",
+                    "variant": "exact_symbolic",
+                    "outcome": "proved",
+                    "maturity_tier": "stable",
+                },
+                {
+                    "id": "bad1",
+                    "domain": "algebra",
+                    "variant": "exact_symbolic",
+                    "outcome": "disproved_with_counterexample",
+                    "maturity_tier": "stable",
+                },
+            ],
+        )
+        pipeline = tp.TrainingPipeline(self.root)
+        seeded = pipeline.seed_sft_preference(max_sft=5, max_preference=5)
+        self.assertEqual(seeded["preference_pairs"], 1)
+        row = json.loads(
+            (self.root / "data" / "training" / "preference_pairs.jsonl").read_text("utf-8").splitlines()[0]
+        )
+        self.assertEqual(row["chosen"]["outcome"], "proved")
+        self.assertEqual(row["rejected"]["outcome"], "disproved_with_counterexample")
+
     def test_positive_signal_meets_gate_and_seeds_sft_preference(self) -> None:
         _write_jsonl(
             self.root / "data" / "harvested" / "shard-00001.jsonl",

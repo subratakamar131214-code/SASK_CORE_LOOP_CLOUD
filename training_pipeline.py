@@ -489,6 +489,43 @@ class TrainingPipeline:
     # SFT/preference seeding
     # ------------------------------------------------------------------
 
+    def build_verified_preference_pairs(self, *, limit: int = 16) -> List[Dict[str, Any]]:
+        """Pair verified proved vs disproved rows in the same domain/variant group."""
+        proved: Dict[str, Dict[str, Any]] = {}
+        rejected: Dict[str, Dict[str, Any]] = {}
+        for record in iter_harvested_records(self.repo_root):
+            outcome = str(record.get("outcome") or "unknown_undecidable")
+            key = f"{record.get('domain')}/{record.get('variant')}"
+            if outcome == "proved":
+                proved.setdefault(key, record)
+            elif outcome == "disproved_with_counterexample":
+                rejected.setdefault(key, record)
+        pairs: List[Dict[str, Any]] = []
+        for key in sorted(set(proved) & set(rejected)):
+            chosen = proved[key]
+            other = rejected[key]
+            pairs.append(
+                {
+                    "domain": chosen.get("domain"),
+                    "variant": chosen.get("variant"),
+                    "format": "chosen_rejected",
+                    "prompt": key,
+                    "chosen": {
+                        "outcome": "proved",
+                        "id": chosen.get("id") or chosen.get("prompt"),
+                    },
+                    "rejected": {
+                        "outcome": "disproved_with_counterexample",
+                        "id": other.get("id") or other.get("prompt"),
+                    },
+                    "outcome": "proved",
+                    "source": "verified_harvested_pair",
+                }
+            )
+            if len(pairs) >= max(1, int(limit)):
+                break
+        return pairs
+
     def seed_sft_preference(
         self,
         *,
@@ -505,6 +542,8 @@ class TrainingPipeline:
         )
         sft = self.build_samples("sft", limit=max(0, sft_limit))
         preference = self.build_samples("preference", limit=max(0, pref_limit))
+        if not preference:
+            preference = self.build_verified_preference_pairs(limit=max(0, pref_limit))
         sft_path = self.training_dir / "sft_samples.jsonl"
         pref_path = self.training_dir / "preference_pairs.jsonl"
         if not self.dry_run:
