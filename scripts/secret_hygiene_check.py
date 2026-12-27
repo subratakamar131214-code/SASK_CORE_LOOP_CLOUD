@@ -3,8 +3,9 @@
 
 The check looks for raw ``ibk_``, ``ghp_``, and ``github_pat_`` token prefixes.
 It reports only the file path, line number, and prefix - never the full value.
-Test fixtures under ``tests/`` and ``tests_v2/`` are skipped because they use
-deliberately fake token strings to test redaction.
+It scans every tracked file, the telemetry log, and every root ``.sask_*.json``
+snapshot (tracked or not). Test fixtures under ``tests/`` and ``tests_v2/`` are
+skipped because they use deliberately fake token strings to test redaction.
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ TOKEN_PATTERN = re.compile(
 )
 SKIP_DIR_PREFIXES = ("tests/", "tests_v2/", ".git/")
 TELEMETRY_LOGS = ("cycle_telemetry.jsonl",)
+SNAPSHOT_PATTERNS = (".sask_*.json",)
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -113,6 +115,16 @@ def collect_targets(
         for log_name in TELEMETRY_LOGS:
             if log_name not in candidates and (root / log_name).is_file():
                 candidates.append(log_name)
+        for pattern in SNAPSHOT_PATTERNS:
+            for snapshot in sorted(root.glob(pattern)):
+                if not snapshot.is_file():
+                    continue
+                try:
+                    relative = snapshot.relative_to(root).as_posix()
+                except ValueError:
+                    continue
+                if relative not in candidates:
+                    candidates.append(relative)
         for item in extra:
             normalized = str(item).replace("\\", "/")
             if normalized not in candidates:

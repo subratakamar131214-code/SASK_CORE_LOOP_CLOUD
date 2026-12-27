@@ -311,5 +311,213 @@ class TestRecoveryGap(unittest.TestCase):
             self.assertNotIn("recovery_gap", text)
 
 
+class TestAtomicSnapshotWrites(unittest.TestCase):
+    def test_atomic_write_json_replaces_and_leaves_no_temp(self) -> None:
+        from atomic_state import atomic_write_json
+
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            path = root / ".sask_demo.json"
+            atomic_write_json(path, {"value": 1}, indent=2)
+            self.assertEqual(json.loads(path.read_text(encoding="utf-8")), {"value": 1})
+            atomic_write_json(path, {"value": 2}, indent=2)
+            self.assertEqual(json.loads(path.read_text(encoding="utf-8")), {"value": 2})
+            leftovers = [item.name for item in root.iterdir() if item.name != ".sask_demo.json"]
+            self.assertEqual(leftovers, [])
+
+    def test_sask_snapshot_writers_produce_valid_json_without_temp_files(self) -> None:
+        import telos
+        from telos_v2 import EpistemicCuriosityEngine
+        from verify import EgoRatchet
+
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            ledger_path = root / ".sask_goal_ledger.json"
+            ledger = telos.GoalStreamLedger(ledger_path)
+            self.assertTrue(ledger.register("k1", {"goal_id": "g1", "status": "QUEUED"}))
+            ledger.save()
+            ledger_payload = json.loads(ledger_path.read_text(encoding="utf-8"))
+            self.assertEqual(ledger_payload["count"], 1)
+            self.assertIn("k1", ledger_payload["records"])
+
+            curiosity_path = root / ".sask_curiosity.json"
+            engine = EpistemicCuriosityEngine(state_path=curiosity_path)
+            saved = engine.save()
+            self.assertEqual(saved, curiosity_path)
+            self.assertIsInstance(json.loads(curiosity_path.read_text(encoding="utf-8")), dict)
+
+            ratchet_path = root / ".sask_ego_ratchet.json"
+            ratchet = EgoRatchet(state_path=ratchet_path)
+            ratchet.record(4, 5)
+            ratchet_payload = json.loads(ratchet_path.read_text(encoding="utf-8"))
+            self.assertEqual(ratchet_payload["high_watermark_passed"], 4)
+
+            names = {item.name for item in root.iterdir()}
+            self.assertEqual(
+                names,
+                {".sask_goal_ledger.json", ".sask_curiosity.json", ".sask_ego_ratchet.json"},
+            )
+
+    def test_telos_snapshot_writers_use_atomic_state_helper(self) -> None:
+        for filename in (
+            "telos.py",
+            "telos_v2.py",
+            "egraph_engine.py",
+            "meta_prover.py",
+            "manifold_bridge.py",
+            "devil_advocate.py",
+            "verify.py",
+        ):
+            source = (ROOT / filename).read_text(encoding="utf-8")
+            self.assertIn("atomic_write_json", source, filename)
+
+
+class TestHoldoutReadOnlyGuard(unittest.TestCase):
+    def test_mutate_blocks_holdout_write(self) -> None:
+        import mutate
+
+        with tempfile.TemporaryDirectory() as raw:
+            holdout = Path(raw) / "verify_holdout_suite.json"
+            original = '{"suite": "holdout", "cases": []}'
+            holdout.write_text(original, encoding="utf-8")
+            with self.assertRaises(PermissionError):
+                mutate.SurgicalAstModifier.mutate_file(holdout, lambda tree: None)
+            self.assertEqual(holdout.read_text(encoding="utf-8"), original)
+
+    def test_novelty_vault_blocks_holdout_writes(self) -> None:
+        import novelty_vault
+
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            holdout = root / "verify_holdout_suite.json"
+            original = '{"suite": "holdout", "cases": []}'
+            holdout.write_text(original, encoding="utf-8")
+            with self.assertRaises(PermissionError):
+                novelty_vault._write_private(holdout, "changed")
+            with self.assertRaises(PermissionError):
+                novelty_vault._write_bytes_private(holdout, b"changed")
+            with self.assertRaises(PermissionError):
+                novelty_vault._append_line(holdout, {"x": 1})
+            self.assertEqual(holdout.read_text(encoding="utf-8"), original)
+
+            result = novelty_vault.observe_verified(
+                artifact="def solve(x): return x + 1\n",
+                label="holdout-guard-smoke",
+                root=root,
+                formal=True,
+                verification={"passed": True, "reason_code": "ok"},
+            )
+            self.assertEqual(result["status"], "quarantined")
+            self.assertEqual(holdout.read_text(encoding="utf-8"), original)
+
+
+class TestTelosConsistency(unittest.TestCase):
+    def test_repository_snapshots_are_consistent(self) -> None:
+        import telos
+
+        report = telos.check_telos_consistency(ROOT)
+        self.assertTrue(report["ok"], report["issues"])
+        self.assertGreater(report["manifest_goals"], 0)
+        self.assertGreater(report["ledger_records"], 0)
+        self.assertGreater(report["stream_objectives"], 0)
+        self.assertEqual(report["stream_produced"], report["ledger_records"])
+
+    def test_missing_snapshots_are_reported_without_raising(self) -> None:
+        import telos
+
+        with tempfile.TemporaryDirectory() as raw:
+            report = telos.check_telos_consistency(raw)
+            self.assertFalse(report["ok"])
+            self.assertTrue(any("missing goals_manifest.json" in issue for issue in report["issues"]))
+
+
+class TestTelemetryHooks(unittest.TestCase):
+    def test_cycle_record_appends_progress_and_circuit_fields(self) -> None:
+        import cycle_telemetry as ct
+        from core import health_metrics as hm
+
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            ledger = root / "cycle_telemetry.jsonl"
+            latest = root / "cycle_telemetry.json"
+            state_path = root / "relay_state.json"
+            now = datetime.now(timezone.utc).isoformat()
+            ledger.write_text(
+                "\n".join(
+                    [
+                        json.dumps(
+                            {
+                                "record_type": "verification_verdict",
+                                "ts": now,
+                                "passed": True,
+                                "artifact_id": "art-1",
+                                "version": 1,
+                            }
+                        ),
+                        json.dumps(
+                            {
+                                "record_type": "verification_verdict",
+                                "ts": now,
+                                "passed": False,
+                                "reason": "verify timeout in sandbox",
+                            }
+                        ),
+                        json.dumps(
+                            {
+                                "record_type": "verification_verdict",
+                                "ts": now,
+                                "passed": False,
+                                "reason": "verify timeout in sandbox",
+                            }
+                        ),
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            state_path.write_text(
+                json.dumps(
+                    {
+                        "instabox_circuit_open": True,
+                        "instabox_consecutive_failures": 3,
+                        "instabox_retry_after": "2026-12-27T09:00:00Z",
+                        "instabox_last_failure_code": "revoked_key",
+                        "instabox_circuit_backoff_seconds": 900,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            original = (ct.LEDGER_PATH, ct.LATEST_PATH, ct.RELAY_STATE_PATH)
+            ct.LEDGER_PATH = ledger
+            ct.LATEST_PATH = latest
+            ct.RELAY_STATE_PATH = state_path
+            try:
+                record = ct.CycleRecorder(7, source="test").finish(
+                    True,
+                    "ok",
+                    details={"test_report": {"passed": 3, "failed": 1, "total": 4}},
+                )
+            finally:
+                ct.LEDGER_PATH, ct.LATEST_PATH, ct.RELAY_STATE_PATH = original
+
+            self.assertIsNotNone(record)
+            # Existing fields stay intact.
+            for key in ("cycle_id", "duration_seconds", "steps", "outcomes", "tuning"):
+                self.assertIn(key, record)
+            # New hooks are appended alongside them.
+            self.assertEqual(record["non_trivial_passed_24h"], 1)
+            self.assertEqual(
+                record["repeat_failure_signature"],
+                hm.failure_signature("verify timeout in sandbox"),
+            )
+            self.assertEqual(record["toy_pass_rate"], 0.0)
+            self.assertTrue(record["instabox_circuit"]["open"])
+            self.assertEqual(record["instabox_circuit"]["consecutive_failures"], 3)
+            self.assertEqual(record["instabox_circuit"]["last_failure_code"], "revoked_key")
+            last_line = json.loads(ledger.read_text(encoding="utf-8").splitlines()[-1])
+            self.assertEqual(last_line["cycle_id"], 7)
+            self.assertTrue(last_line["instabox_circuit"]["open"])
+
+
 if __name__ == "__main__":
     unittest.main()

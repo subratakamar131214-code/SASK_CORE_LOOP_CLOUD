@@ -4,6 +4,15 @@ Provides tactical sub-quest generation, macro-objective progression toward
 system mastery, error-reduction stagnation detection, metabolic resets,
 search-basin clearing, and an open-ended goal ingestion pipeline capable of
 absorbing, vectorizing, and scheduling any arbitrary goal from the Goal Giver.
+
+Relationship to ``telos_v2.py``: this module is the canonical goal-ingestion
+and milestone-sequencing engine. ``telos_v2.py`` is the epistemic-curiosity
+layer that imports ``GoalIngestionEngine``, ``GoalVector``, and
+``GoalPriority`` from here; it extends this pipeline and never replaces it.
+Both modules stay intact and share the goal snapshots (``goals_manifest.json``,
+``.sask_goal_ledger.json``, ``.sask_goal_stream.json``). The read-only helper
+``check_telos_consistency()`` verifies that relationship and those snapshots
+without removing or changing any engine behaviour.
 """
 
 from __future__ import annotations
@@ -19,6 +28,8 @@ from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple, Union
+
+from atomic_state import atomic_write_json
 
 
 # ---------------------------------------------------------------------------
@@ -411,9 +422,7 @@ class GoalIngestionEngine:
         manifest_path = Path(path)
         with self._lock:
             payload = [g.to_dict() for g in self._goals.values()]
-        tmp_path = manifest_path.with_suffix(".tmp")
-        tmp_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-        tmp_path.replace(manifest_path)
+        atomic_write_json(manifest_path, payload, indent=2)
 
     def get_priority_queue(self, discipline: float = 1.0) -> List[IngestionGoal]:
         """
@@ -800,10 +809,7 @@ class GoalStreamLedger:
                 "count": len(self._records),
                 "records": self._records,
             }
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path = self.path.with_suffix(self.path.suffix + ".tmp")
-        tmp_path.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
-        tmp_path.replace(self.path)
+        atomic_write_json(self.path, payload, separators=(",", ":"))
         return self.path
 
     def stats(self) -> Dict[str, Any]:
@@ -1138,10 +1144,7 @@ class GoalStreamingPipeline:
                     "level_counts": dict(self._level_counts),
                 },
             }
-        self.state_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path = self.state_path.with_suffix(self.state_path.suffix + ".tmp")
-        tmp_path.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
-        tmp_path.replace(self.state_path)
+        atomic_write_json(self.state_path, payload, separators=(",", ":"))
         return self.state_path
 
     # ------------------------------------------------------------------
@@ -1721,3 +1724,182 @@ class TelosEngine:
                 for m in self._milestones.values()
             ],
         }
+
+
+# ---------------------------------------------------------------------------
+# Lightweight telos / telos_v2 consistency check (read-only)
+# ---------------------------------------------------------------------------
+
+
+def check_telos_consistency(root: Union[str, Path, None] = None) -> Dict[str, Any]:
+    """Check that telos.py, telos_v2.py, and the goal snapshots agree.
+
+    This function is strictly read-only. It never rewrites, truncates, or
+    deletes any snapshot. It reports structural mismatches instead of raising,
+    so callers can surface them in CI or logs without changing engine flow.
+    """
+    base = Path(root) if root is not None else Path(__file__).resolve().parent
+    issues: List[str] = []
+
+    telos_path = base / "telos.py"
+    telos_v2_path = base / "telos_v2.py"
+    if not telos_path.is_file():
+        issues.append("missing telos.py")
+    if not telos_v2_path.is_file():
+        issues.append("missing telos_v2.py")
+    else:
+        try:
+            v2_source = telos_v2_path.read_text(encoding="utf-8")
+        except OSError as exc:
+            issues.append(f"telos_v2.py unreadable: {type(exc).__name__}")
+        else:
+            if "from telos import" not in v2_source:
+                issues.append("telos_v2.py does not import from telos.py")
+            for symbol in ("GoalIngestionEngine", "GoalVector", "GoalPriority"):
+                if symbol not in v2_source:
+                    issues.append(f"telos_v2.py does not reference {symbol}")
+
+    manifest_path = base / "goals_manifest.json"
+    ledger_path = base / ".sask_goal_ledger.json"
+    stream_path = base / ".sask_goal_stream.json"
+
+    manifest_goals = 0
+    manifest_ids: Set[str] = set()
+    manifest_vectors: List[str] = []
+    if not manifest_path.is_file():
+        issues.append("missing goals_manifest.json")
+    else:
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            issues.append(f"goals_manifest.json unreadable: {type(exc).__name__}")
+            manifest = None
+        if manifest is not None:
+            if not isinstance(manifest, list):
+                issues.append("goals_manifest.json is not a list")
+            else:
+                manifest_goals = len(manifest)
+                valid_vectors = {vector.value for vector in GoalVector}
+                valid_priorities = {priority.name for priority in GoalPriority}
+                missing_id = 0
+                invalid_vector = 0
+                invalid_priority = 0
+                for entry in manifest:
+                    if not isinstance(entry, dict):
+                        missing_id += 1
+                        continue
+                    goal_id = entry.get("id")
+                    if goal_id:
+                        manifest_ids.add(str(goal_id))
+                    else:
+                        missing_id += 1
+                    vector_value = entry.get("vector")
+                    if vector_value in valid_vectors:
+                        manifest_vectors.append(str(vector_value))
+                    else:
+                        invalid_vector += 1
+                    priority_value = entry.get("priority")
+                    if priority_value is not None and priority_value not in valid_priorities:
+                        invalid_priority += 1
+                if missing_id:
+                    issues.append(f"goals_manifest.json has {missing_id} entries without id")
+                if invalid_vector:
+                    issues.append(f"goals_manifest.json has {invalid_vector} invalid vector values")
+                if invalid_priority:
+                    issues.append(f"goals_manifest.json has {invalid_priority} invalid priority values")
+
+    ledger_records = 0
+    ledger_goal_ids: Set[str] = set()
+    if not ledger_path.is_file():
+        issues.append("missing .sask_goal_ledger.json")
+    else:
+        try:
+            ledger = json.loads(ledger_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            issues.append(f".sask_goal_ledger.json unreadable: {type(exc).__name__}")
+            ledger = None
+        if ledger is not None:
+            if not isinstance(ledger, dict):
+                issues.append(".sask_goal_ledger.json is not an object")
+            else:
+                records = ledger.get("records")
+                if not isinstance(records, dict):
+                    issues.append(".sask_goal_ledger.json records is not an object")
+                    records = {}
+                ledger_records = len(records)
+                declared = ledger.get("count")
+                if isinstance(declared, int) and declared != ledger_records:
+                    issues.append(
+                        f".sask_goal_ledger.json count={declared} does not match records={ledger_records}"
+                    )
+                missing_goal_id = 0
+                for record in records.values():
+                    if not isinstance(record, dict) or not record.get("goal_id"):
+                        missing_goal_id += 1
+                        continue
+                    ledger_goal_ids.add(str(record["goal_id"]))
+                if missing_goal_id:
+                    issues.append(
+                        f".sask_goal_ledger.json has {missing_goal_id} records without goal_id"
+                    )
+
+    stream_objectives = 0
+    stream_produced = None
+    if not stream_path.is_file():
+        issues.append("missing .sask_goal_stream.json")
+    else:
+        try:
+            stream = json.loads(stream_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            issues.append(f".sask_goal_stream.json unreadable: {type(exc).__name__}")
+            stream = None
+        if stream is not None:
+            if not isinstance(stream, dict):
+                issues.append(".sask_goal_stream.json is not an object")
+            else:
+                objectives = stream.get("objectives")
+                if not isinstance(objectives, dict):
+                    issues.append(".sask_goal_stream.json objectives is not an object")
+                    objectives = {}
+                stream_objectives = len(objectives)
+                stats = stream.get("stats")
+                if not isinstance(stats, dict):
+                    issues.append(".sask_goal_stream.json stats is not an object")
+                    stats = {}
+                produced = stats.get("produced")
+                if isinstance(produced, int):
+                    stream_produced = produced
+                    if ledger_path.is_file() and ledger is not None and ledger_records != produced:
+                        issues.append(
+                            f".sask_goal_stream.json produced={produced} does not match ledger records={ledger_records}"
+                        )
+                    completed = stats.get("completed")
+                    failed = stats.get("failed")
+                    if isinstance(completed, int) and isinstance(failed, int):
+                        if completed + failed != produced:
+                            issues.append(
+                                ".sask_goal_stream.json completed+failed does not match produced"
+                            )
+
+    if manifest_ids and ledger_goal_ids:
+        unlinked = ledger_goal_ids - manifest_ids
+        if unlinked:
+            issues.append(
+                f".sask_goal_ledger.json has {len(unlinked)} goal ids missing from goals_manifest.json"
+            )
+
+    return {
+        "ok": not issues,
+        "issues": issues,
+        "root": str(base),
+        "manifest_goals": manifest_goals,
+        "ledger_records": ledger_records,
+        "stream_objectives": stream_objectives,
+        "stream_produced": stream_produced,
+    }
+
+
+if __name__ == "__main__":
+    report = check_telos_consistency()
+    print(json.dumps(report, indent=2, sort_keys=True))
+    raise SystemExit(0 if report["ok"] else 1)

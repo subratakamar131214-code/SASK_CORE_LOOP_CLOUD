@@ -24,9 +24,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from atomic_state import atomic_write_text
+
 ROOT = Path(__file__).resolve().parent
 LEDGER_PATH = ROOT / "cycle_telemetry.jsonl"
 LATEST_PATH = ROOT / "cycle_telemetry.json"
+RELAY_STATE_PATH = ROOT / "state" / "relay_state.json"
 FIX_QUEUE_PATH = ROOT / "sask_agent_fix_queue.json"
 TUNING_PATH = ROOT / "sask_tuning.json"
 
@@ -142,10 +145,40 @@ def _read_json(path: Path, default: Any) -> Any:
 
 
 def _atomic_write(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(text, encoding="utf-8")
-    tmp.replace(path)
+    atomic_write_text(path, text)
+
+
+def _real_progress_fields(ledger_path: Optional[Path] = None) -> Dict[str, Any]:
+    """Read-only progress hooks appended to each cycle telemetry record."""
+    fields: Dict[str, Any] = {
+        "non_trivial_passed_24h": 0,
+        "toy_pass_rate": 0.0,
+        "repeat_failure_signature": None,
+    }
+    try:
+        from core.health_metrics import compute_health_metrics
+
+        report = compute_health_metrics(Path(ledger_path) if ledger_path else LEDGER_PATH)
+        fields["non_trivial_passed_24h"] = int(report.get("artifacts_accepted_24h", 0) or 0)
+        fields["toy_pass_rate"] = float(report.get("toy_pass_rate", 0.0) or 0.0)
+        fields["repeat_failure_signature"] = report.get("repeat_failure_signature")
+    except Exception:
+        pass
+    return fields
+
+
+def _instabox_circuit_state(state_path: Optional[Path] = None) -> Dict[str, Any]:
+    """Read-only InstaBox circuit-breaker snapshot for telemetry."""
+    data = _read_json(Path(state_path) if state_path else RELAY_STATE_PATH, {})
+    if not isinstance(data, dict):
+        data = {}
+    return {
+        "open": bool(data.get("instabox_circuit_open", False)),
+        "consecutive_failures": int(data.get("instabox_consecutive_failures", 0) or 0),
+        "retry_after": data.get("instabox_retry_after"),
+        "last_failure_code": data.get("instabox_last_failure_code"),
+        "backoff_seconds": int(data.get("instabox_circuit_backoff_seconds", 0) or 0),
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -242,6 +275,8 @@ class CycleRecorder:
                 except Exception:
                     pass
             steps = sorted(self.steps, key=lambda item: item.get("duration_ms", 0), reverse=True)
+            progress = _real_progress_fields()
+            circuit = _instabox_circuit_state()
             record: Dict[str, Any] = {
                 "cycle_id": self.cycle_id,
                 "source": self.source,
@@ -268,6 +303,11 @@ class CycleRecorder:
                 "steps": steps,
                 "outcomes": outcomes,
                 "tuning": self._tuning,
+                # Appended hooks: existing fields above stay unchanged.
+                "non_trivial_passed_24h": progress["non_trivial_passed_24h"],
+                "toy_pass_rate": progress["toy_pass_rate"],
+                "repeat_failure_signature": progress["repeat_failure_signature"],
+                "instabox_circuit": circuit,
             }
             append_record(record)
             return record

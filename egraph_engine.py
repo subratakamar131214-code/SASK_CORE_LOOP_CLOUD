@@ -30,6 +30,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
+from atomic_state import atomic_write_json
+
 logger = logging.getLogger("SASK.EGraph")
 
 _ATOM_LIMIT = 5
@@ -996,10 +998,7 @@ class EquivalenceSaturationEngine:
 
     def save(self) -> None:
         try:
-            payload = json.dumps(self.to_dict(), indent=2)
-            temp = self.state_file.with_suffix(".tmp")
-            temp.write_text(payload, encoding="utf-8")
-            temp.replace(self.state_file)
+            atomic_write_json(self.state_file, self.to_dict(), indent=2)
         except OSError as exc:
             logger.warning("Could not persist e-graph state: %s", exc)
 

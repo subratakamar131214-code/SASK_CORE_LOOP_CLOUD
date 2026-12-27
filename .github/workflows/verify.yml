@@ -37,6 +37,14 @@ jobs:
       - name: Run secret-hygiene guardrail
         run: python scripts/secret_hygiene_check.py
 
+      - name: Check telos.py and telos_v2.py snapshot consistency
+        run: python telos.py
+
+      - name: Report telemetry hooks and InstaBox circuit state
+        run: |
+          python core/health_metrics.py --json
+          python -c "import json; d=json.load(open('state/relay_state.json', encoding='utf-8')); print(json.dumps({k: d.get(k) for k in ('active_runner', 'instabox_circuit_open', 'instabox_consecutive_failures', 'instabox_retry_after', 'instabox_last_failure_code')}, sort_keys=True))"
+
       - name: Run pytest suite
         run: python -m pytest -q
 

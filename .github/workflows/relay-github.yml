@@ -41,6 +41,11 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install "cryptography>=42"
 
+      - name: Report telemetry hooks and InstaBox circuit state
+        run: |
+          python core/health_metrics.py --json
+          python -c "import json; d=json.load(open('state/relay_state.json', encoding='utf-8')); print(json.dumps({k: d.get(k) for k in ('active_runner', 'instabox_circuit_open', 'instabox_consecutive_failures', 'instabox_retry_after', 'instabox_last_failure_code')}, sort_keys=True))"
+
       - name: Run relay shift loop (lease guarded, capped)
         id: shift
         run: |

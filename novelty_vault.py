@@ -33,9 +33,34 @@ VAULT_MAGIC = b"SASKV1"
 VAULT_MIN_KEY_CHARS = 16
 RAW_ARTIFACT_LIMIT = 2_000_000
 
-DEFAULT_ROOT = Path(__file__).resolve().parent / "ip_quarantine"
+# Holdout suite data is verification input only. This module never writes,
+# truncates, renames, or deletes it; the guard below enforces that at every
+# vault write boundary.
+HOLDOUT_FILENAME = "verify_holdout_suite.json"
+_REPO_ROOT = Path(__file__).resolve().parent
+_PROTECTED_HOLDOUT_PATHS = (
+    _REPO_ROOT / HOLDOUT_FILENAME,
+    _REPO_ROOT / "ip_quarantine" / HOLDOUT_FILENAME,
+)
+
+DEFAULT_ROOT = _REPO_ROOT / "ip_quarantine"
 
 _LEDGER_LOCK = threading.RLock()
+
+
+def _assert_not_holdout(path: Path | str) -> Path:
+    """Reject any write that targets the read-only holdout verification suite."""
+    target = Path(path)
+    try:
+        resolved = target.resolve()
+    except OSError:
+        resolved = target
+    protected = {item.resolve() for item in _PROTECTED_HOLDOUT_PATHS}
+    if target.name.lower() == HOLDOUT_FILENAME.lower() or resolved in protected:
+        raise PermissionError(
+            f"verify_holdout_suite.json is strictly read-only: blocked write to {target.name}"
+        )
+    return target
 
 
 class CryptoUnavailable(RuntimeError):
@@ -71,6 +96,7 @@ def sha256_text(text: str) -> str:
 
 
 def _write_private(path: Path, text: str) -> None:
+    path = _assert_not_holdout(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", encoding="utf-8", newline="\n") as handle:
         handle.write(text)
@@ -81,6 +107,7 @@ def _write_private(path: Path, text: str) -> None:
 
 
 def _write_bytes_private(path: Path, blob: bytes) -> None:
+    path = _assert_not_holdout(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("wb") as handle:
         handle.write(blob)
@@ -91,6 +118,7 @@ def _write_bytes_private(path: Path, blob: bytes) -> None:
 
 
 def _append_line(path: Path, record: Dict[str, Any]) -> None:
+    path = _assert_not_holdout(path)
     line = json.dumps(record, sort_keys=True, ensure_ascii=False)
     with _LEDGER_LOCK:
         path.parent.mkdir(parents=True, exist_ok=True)

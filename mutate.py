@@ -22,6 +22,34 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple, Union
 
 
+# Holdout suite data is verification input only. Mutation never writes,
+# truncates, renames, or deletes it; the guard below enforces that at every
+# disk write boundary, even when the meta-strategy guard is unavailable.
+PROTECTED_HOLDOUT_FILENAME = "verify_holdout_suite.json"
+_PROTECTED_HOLDOUT_PATHS = frozenset(
+    {
+        (Path(__file__).resolve().parent / PROTECTED_HOLDOUT_FILENAME).resolve(),
+        (Path(__file__).resolve().parent / "ip_quarantine" / PROTECTED_HOLDOUT_FILENAME).resolve(),
+    }
+)
+
+
+def _assert_holdout_read_only(path: Union[str, Path]) -> None:
+    """Raise PermissionError if a write target is the holdout suite."""
+    target = Path(path)
+    try:
+        resolved = target.resolve()
+    except OSError:
+        resolved = target
+    if (
+        target.name.lower() == PROTECTED_HOLDOUT_FILENAME.lower()
+        or resolved in _PROTECTED_HOLDOUT_PATHS
+    ):
+        raise PermissionError(
+            f"{PROTECTED_HOLDOUT_FILENAME} is strictly read-only; mutation write blocked"
+        )
+
+
 @dataclass
 class TransformationResult:
     """Represents the outcome of a code or text transformation."""
@@ -272,6 +300,7 @@ class SurgicalAstModifier:
         5. Write back to disk atomically.
         """
         path = Path(file_path).resolve()
+        _assert_holdout_read_only(path)
         try:
             from sask_v2.meta_strategy import assert_mutation_allowed
 
@@ -298,7 +327,8 @@ class SurgicalAstModifier:
             backup_path = str(bak)
 
         if is_modified:
-            # Atomic file write
+            # Atomic file write; holdout remains strictly read-only.
+            _assert_holdout_read_only(path)
             temp_path = path.with_suffix(path.suffix + ".tmp")
             temp_path.write_text(modified_source, encoding="utf-8")
             os.replace(temp_path, path)

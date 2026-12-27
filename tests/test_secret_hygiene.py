@@ -77,9 +77,31 @@ class TestSecretHygiene(unittest.TestCase):
             included = hygiene.scan_repository(root, include_tests=True)
             self.assertEqual(len(included), 2)
 
+    def test_sask_snapshots_are_scanned_even_when_untracked(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            snapshot = root / ".sask_demo.json"
+            snapshot.write_text(
+                '{"note": "' + FAKE_TOKENS["ghp"] + '"}',
+                encoding="utf-8",
+            )
+            findings = hygiene.scan_repository(root)
+            self.assertEqual(
+                findings,
+                [{"path": ".sask_demo.json", "line": 1, "prefix": "ghp_"}],
+            )
+            snapshot.write_text('{"note": "clean"}', encoding="utf-8")
+            self.assertEqual(hygiene.scan_repository(root), [])
+
     def test_current_repository_passes_guardrail(self) -> None:
         findings = hygiene.scan_repository(ROOT)
         self.assertEqual(findings, [], hygiene.format_findings(findings))
+        for snapshot in sorted(ROOT.glob(".sask_*.json")):
+            self.assertEqual(
+                hygiene.scan_file(snapshot),
+                [],
+                f"raw token prefix in snapshot {snapshot.name}",
+            )
 
 
 if __name__ == "__main__":

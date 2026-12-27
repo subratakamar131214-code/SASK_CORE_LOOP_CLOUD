@@ -23,6 +23,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
+from atomic_state import atomic_write_json
+
 logger = logging.getLogger("SASK.ManifoldBridge")
 
 _EPSILON = 1e-9
@@ -991,10 +993,7 @@ class AnalogicalManifoldBridge:
     def save(self) -> Optional[Path]:
         if self.state_path is None:
             return None
-        self.state_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path = self.state_path.with_suffix(self.state_path.suffix + ".tmp")
-        tmp_path.write_text(json.dumps(self.to_dict(), indent=2), encoding="utf-8")
-        tmp_path.replace(self.state_path)
+        atomic_write_json(self.state_path, self.to_dict(), indent=2)
         return self.state_path
 
     def _load(self) -> None:

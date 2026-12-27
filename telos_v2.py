@@ -14,6 +14,13 @@ Intrinsic reward (per observation, bounded to ``[0, 1]``)::
 Expected free energy for a hypothesis (lower is more attractive)::
 
     F = surprise_potential - expected_information_gain
+
+Relationship to ``telos.py``: ``telos.py`` is the canonical goal-ingestion and
+milestone-sequencing engine; this module is the epistemic-curiosity layer that
+extends it. It imports ``GoalIngestionEngine``, ``GoalVector``, and
+``GoalPriority`` from ``telos.py`` instead of replacing them. Both modules stay
+intact, and ``telos.check_telos_consistency()`` validates the shared goal
+snapshots without changing any behaviour.
 """
 
 from __future__ import annotations
@@ -31,9 +38,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
+from atomic_state import atomic_write_json
+
 logger = logging.getLogger("SASK.TelosV2")
 
-try:  # Goal engine is the natural consumer of curiosity proposals
+try:  # Goal engine is the natural consumer of curiosity proposals.
+    # Relationship: telos.py owns the base goal engine and enums; telos_v2.py
+    # extends that pipeline with curiosity-driven scoring (see module docstring).
     from telos import GoalIngestionEngine, GoalPriority, GoalVector  # type: ignore[import-not-found]
 
     _TELOS_AVAILABLE = True
@@ -1330,13 +1341,7 @@ class EpistemicCuriosityEngine:
     def save(self) -> Optional[Path]:
         if self.state_path is None:
             return None
-        self.state_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path = self.state_path.with_suffix(self.state_path.suffix + ".tmp")
-        tmp_path.write_text(
-            json.dumps(self.to_dict(), indent=2),
-            encoding="utf-8",
-        )
-        tmp_path.replace(self.state_path)
+        atomic_write_json(self.state_path, self.to_dict(), indent=2)
         return self.state_path
 
     # ------------------------------------------------------------------
