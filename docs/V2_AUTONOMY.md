@@ -202,6 +202,23 @@ Signal seeding across active backends:
 python3 scripts/seed_signal_tasks.py
 ```
 
+### Coverage ratio definition (`coverage: 0.7838`)
+
+`domain_variant_coverage.ratio` from `solver_registry.snapshot()` is
+`len(covered) / len(required)`:
+
+- **Denominator (`required`)** = the unique `(domain, variant)` pairs declared
+  by all 13 backends in the registry, including unavailable and quarantined
+  backends (37 pairs).
+- **Numerator (`covered`)** = the unique `(domain, variant)` pairs declared by
+  backends that are currently `available` and `gate_eligible`.
+
+So `0.7838` is `29 / 37`, measured on InstaBox where all 7 active backends
+(`stdlib_exact`, `z3-solver`, `sympy`, `egraph_engine`, `pint`, `python-sat`,
+`ortools`) are installed. A local environment without the optional packages
+reports `available=4` and `22 / 37 = 0.5946`. The ratio is not divided by the
+available-backend count.
+
 ## 5.3 Baked working set, ceilings, and organic signal accounting
 
 No external cold store is used. `working_set.py` keeps one bounded working set

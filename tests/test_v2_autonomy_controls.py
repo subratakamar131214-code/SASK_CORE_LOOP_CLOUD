@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import tempfile
@@ -875,6 +876,241 @@ class TestOrganicSignalAndCeiling(unittest.TestCase):
         )
         blocked = tp.TrainingPipeline(self.root)._load_state()
         self.assertIn("offline_eval", blocked)
+
+    def test_discovery_event_pre_routing_and_honest_abstention(self) -> None:
+        _write_jsonl(
+            self.root / "cycle_telemetry.jsonl",
+            [
+                {
+                    "record_type": "discovery_event",
+                    "dry_run": False,
+                    "signal_origin": "organic",
+                    "lhs": "1/3 + 1/6",
+                    "rhs": "1/2",
+                    "ts": "t-rational",
+                },
+                {
+                    "record_type": "discovery_event",
+                    "dry_run": False,
+                    "signal_origin": "organic",
+                    "constraints": ["x + y == 10", "x - y == 2"],
+                    "claim": "x == 6",
+                    "ts": "t-smt",
+                },
+                {
+                    "record_type": "discovery_event",
+                    "dry_run": False,
+                    "signal_origin": "organic",
+                    "operator": "breadth",
+                    "reason": "energy_conservation",
+                    "ts": "t-unencoded",
+                },
+                {
+                    "record_type": "discovery_event",
+                    "dry_run": True,
+                    "lhs": "1/2 + 1/4",
+                    "rhs": "3/4",
+                    "ts": "t-dry",
+                },
+            ],
+        )
+        summary = dh.Harvester(self.root, signal_window=10).harvest()
+        self.assertEqual(summary["organic_signal_samples"], 2)
+        self.assertEqual(summary["organic_signal_rate_window"], 0.6667)
+        self.assertEqual(summary["organic_signal_monitor"]["abstention_ratio"], 0.3333)
+        self.assertEqual(
+            summary["discovery_abstention_categories"], {"unencoded_invariant": 1}
+        )
+        rows = [
+            json.loads(line)
+            for line in (self.root / "data" / "harvested" / "shard-00001.jsonl")
+            .read_text("utf-8")
+            .splitlines()
+            if line.strip()
+        ]
+        by_ts = {row.get("ts"): row for row in rows}
+        self.assertEqual(by_ts["t-rational"]["outcome"], "proved")
+        self.assertEqual(by_ts["t-rational"]["backend"], "stdlib_exact")
+        self.assertEqual(by_ts["t-smt"]["outcome"], "proved")
+        self.assertEqual(by_ts["t-smt"]["backend"], "z3-solver")
+        self.assertEqual(by_ts["t-unencoded"]["outcome"], "unknown_undecidable")
+        self.assertNotIn("pre_route", by_ts["t-unencoded"])
+        self.assertEqual(by_ts["t-dry"]["signal_origin"], "dry_run")
+        self.assertEqual(by_ts["t-dry"]["outcome"], "proved")
+        # Unit and SAT payloads route to their declared active backends.
+        unit_route = dh.pre_route_discovery_event(
+            {
+                "record_type": "discovery_event",
+                "lhs": "5 m/s * 2 s",
+                "rhs": "10 m",
+            }
+        )
+        self.assertEqual(unit_route["task"]["backend"], "pint")
+        sat_route = dh.pre_route_discovery_event(
+            {
+                "record_type": "discovery_event",
+                "clauses": [[1, 2], [-1, 2], [1, -2]],
+            }
+        )
+        self.assertEqual(sat_route["task"]["backend"], "python-sat")
+
+    def test_legacy_units_smoke_cases_route_through_pint_probe(self) -> None:
+        _write_jsonl(
+            self.root / "data" / "training" / "smoke_eval.jsonl",
+            [
+                {
+                    "id": "units_speed_time_to_distance",
+                    "domain": "dimensional_analysis",
+                    "variant": "unit_check",
+                    "expected_outcome": "proved",
+                },
+                {
+                    "id": "units_distance_time_to_speed",
+                    "domain": "dimensional_analysis",
+                    "variant": "unit_check",
+                    "expected_outcome": "disproved_with_counterexample",
+                },
+                {
+                    "id": "units_mixed_dimension_sum",
+                    "domain": "dimensional_analysis",
+                    "variant": "unit_check",
+                    "expected_outcome": "disproved_with_counterexample",
+                },
+            ],
+        )
+        _write_jsonl(
+            self.root / "data" / "traces" / "units_probe.jsonl",
+            [
+                {
+                    "id": "units_speed_time_to_distance",
+                    "lhs": "5 m/s * 2 s",
+                    "rhs": "10 m",
+                },
+                {
+                    "id": "units_distance_time_to_speed",
+                    "lhs": "12 km / 2 h",
+                    "rhs": "6 km/h",
+                },
+                {
+                    "id": "units_mixed_dimension_sum",
+                    "lhs": "1 m + 1 s",
+                    "rhs": "2 m",
+                },
+            ],
+        )
+        _write_jsonl(
+            self.root / "data" / "harvested" / "shard-00001.jsonl",
+            [
+                {
+                    "id": "units_speed_time_to_distance",
+                    "prompt": "units_speed_time_to_distance",
+                    "domain": "dimensional_analysis",
+                    "variant": "unit_check",
+                    "outcome": "proved",
+                    "maturity_tier": "stable",
+                }
+            ],
+        )
+        config_dir = self.root / "config"
+        config_dir.mkdir(parents=True, exist_ok=True)
+        variants = json.loads(json.dumps(tp.DEFAULT_VARIANTS_CONFIG))
+        variants["adapter_trigger"]["threshold_samples"] = 1
+        (config_dir / "training_variants.json").write_text(
+            json.dumps(variants), encoding="utf-8"
+        )
+        pipeline = tp.TrainingPipeline(self.root)
+        pipeline.run(preferred_adapter="lora")
+        seen_tasks = []
+
+        def evaluator(task):
+            seen_tasks.append(dict(task))
+            outcome = (
+                "proved"
+                if task["id"] == "units_speed_time_to_distance"
+                else "disproved_with_counterexample"
+            )
+            return {"outcome": outcome, "units_valid": True}
+
+        result = pipeline.offline_adapter_eval(
+            "lora", cycle=9, evaluator=evaluator
+        )
+        self.assertTrue(result["contract_passed"])
+        self.assertEqual(result["candidate_metrics"]["unit_validity"], 1.0)
+        self.assertEqual(result["candidate_metrics"]["verified_pass_rate"], 1.0)
+        self.assertEqual(result["candidate_metrics"]["abstention_rate"], 0.0)
+        self.assertEqual(
+            sorted(task["id"] for task in seen_tasks),
+            [
+                "units_distance_time_to_speed",
+                "units_mixed_dimension_sum",
+                "units_speed_time_to_distance",
+            ],
+        )
+        for task in seen_tasks:
+            self.assertEqual(task["backend"], "pint")
+            self.assertTrue(task["lhs"] and task["rhs"])
+        self.assertEqual(result["active_adapter"], "base")
+        self.assertEqual(result["previous_known_good_adapter"], "base")
+        manifest = json.loads((self.root / result["manifest"]).read_text("utf-8"))
+        self.assertTrue(manifest["offline_eval_only"])
+        self.assertFalse(manifest["trained_weights"])
+
+    @unittest.skipUnless(
+        importlib.util.find_spec("pint") is not None,
+        "pint is not installed in this environment",
+    )
+    def test_legacy_units_smoke_cases_pass_with_real_pint(self) -> None:
+        _write_jsonl(
+            self.root / "data" / "training" / "smoke_eval.jsonl",
+            [
+                {
+                    "id": "units_speed_time_to_distance",
+                    "domain": "dimensional_analysis",
+                    "variant": "unit_check",
+                    "expected_outcome": "proved",
+                },
+                {
+                    "id": "units_distance_time_to_speed",
+                    "domain": "dimensional_analysis",
+                    "variant": "unit_check",
+                    "expected_outcome": "disproved_with_counterexample",
+                },
+                {
+                    "id": "units_mixed_dimension_sum",
+                    "domain": "dimensional_analysis",
+                    "variant": "unit_check",
+                    "expected_outcome": "disproved_with_counterexample",
+                },
+            ],
+        )
+        _write_jsonl(
+            self.root / "data" / "traces" / "units_probe.jsonl",
+            [
+                {
+                    "id": "units_speed_time_to_distance",
+                    "lhs": "5 m/s * 2 s",
+                    "rhs": "10 m",
+                },
+                {
+                    "id": "units_distance_time_to_speed",
+                    "lhs": "12 km / 2 h",
+                    "rhs": "6 km/h",
+                },
+                {
+                    "id": "units_mixed_dimension_sum",
+                    "lhs": "1 m + 1 s",
+                    "rhs": "2 m",
+                },
+            ],
+        )
+        pipeline = tp.TrainingPipeline(self.root)
+        metrics = pipeline.evaluate_smoke_set()
+        self.assertEqual(metrics["unit_total"], 3)
+        self.assertEqual(metrics["unit_valid"], 3)
+        self.assertEqual(metrics["unit_validity"], 1.0)
+        self.assertEqual(metrics["verified_pass_rate"], 1.0)
+        self.assertEqual(metrics["abstention_rate"], 0.0)
+        self.assertEqual(metrics["abstained"], 0)
 
 
 if __name__ == "__main__":

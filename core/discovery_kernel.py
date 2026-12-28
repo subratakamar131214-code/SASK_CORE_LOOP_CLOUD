@@ -18,6 +18,21 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence
 
 DEPTH_OPERATORS = ("DROP_ASSUMPTION", "TIGHTEN_BOUND", "FALSIFY", "COMPRESS")
 BREADTH_TRIGGER_FAILURES = 2
+# Optional formal payload fields carried through to the harvester pre-router.
+_FORMAL_FIELDS = (
+    "lhs",
+    "rhs",
+    "claim",
+    "constraints",
+    "clauses",
+    "bounds",
+    "spec",
+    "backend",
+    "kind",
+    "domain",
+    "variant",
+    "id",
+)
 
 
 def _utc_now() -> str:
@@ -84,6 +99,9 @@ class DiscoveryKernel:
             "dry_run": dry,
             "created": False,
         }
+        for key in _FORMAL_FIELDS:
+            if (context or {}).get(key) is not None:
+                result[key] = (context or {}).get(key)
         if not dry:
             self.engines_dir.mkdir(parents=True, exist_ok=True)
             if not target.exists():
@@ -130,6 +148,9 @@ class DiscoveryKernel:
             "dry_run": dry,
             "wish_id": None,
         }
+        for key in _FORMAL_FIELDS:
+            if promoted_item.get(key) is not None:
+                result[key] = promoted_item.get(key)
         if not dry:
             try:
                 from wish_engine import WishTree

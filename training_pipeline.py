@@ -662,6 +662,79 @@ class TrainingPipeline:
             return {}
         return {str(task["id"]): dict(task) for task in getattr(module, "TASKS", [])}
 
+    def _unit_probe_specs(self) -> Dict[str, Dict[str, str]]:
+        """Load legacy pint probe specs so `units_*` smoke cases route via pint."""
+        specs: Dict[str, Dict[str, str]] = {}
+        trace = self.repo_root / "data" / "traces" / "units_probe.jsonl"
+        try:
+            for line in trace.read_text(encoding="utf-8").splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    record = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(record, dict):
+                    continue
+                case_id = str(record.get("id") or "")
+                lhs, rhs = record.get("lhs"), record.get("rhs")
+                if case_id and lhs is not None and rhs is not None:
+                    specs.setdefault(case_id, {"lhs": str(lhs), "rhs": str(rhs)})
+        except OSError:
+            pass
+        if not specs:
+            import importlib.util
+
+            script = self.repo_root / "scripts" / "probe_units.py"
+            if not script.is_file():
+                script = ROOT / "scripts" / "probe_units.py"
+            if script.is_file():
+                spec = importlib.util.spec_from_file_location(
+                    "sask_probe_units_specs", script
+                )
+                if spec is not None and spec.loader is not None:
+                    module = importlib.util.module_from_spec(spec)
+                    try:
+                        spec.loader.exec_module(module)
+                        for task in getattr(module, "CANDIDATE_TASKS", []):
+                            case_id = str(task.get("id") or "")
+                            if case_id and task.get("lhs") is not None and task.get("rhs") is not None:
+                                specs.setdefault(
+                                    case_id,
+                                    {"lhs": str(task["lhs"]), "rhs": str(task["rhs"])},
+                                )
+                    except Exception:
+                        pass
+        return specs
+
+    def _resolve_smoke_task(
+        self,
+        case_id: str,
+        case: Mapping[str, Any],
+        tasks: Mapping[str, Dict[str, Any]],
+    ) -> Tuple[Optional[Dict[str, Any]], str]:
+        task = tasks.get(case_id)
+        if task is not None:
+            return dict(task), "seed_task"
+        probe = self._unit_probe_specs().get(case_id)
+        if probe is not None:
+            return (
+                {
+                    "id": case_id,
+                    "backend": "pint",
+                    "domain": str(case.get("domain") or "dimensional_analysis"),
+                    "variant": str(case.get("variant") or "unit_check"),
+                    "kind": "unit_check",
+                    "lhs": probe["lhs"],
+                    "rhs": probe["rhs"],
+                    "family": "unit_check",
+                    "source": "unit_probe_spec",
+                },
+                "unit_probe_spec",
+            )
+        return None, "unmapped_smoke_case"
+
     def evaluate_smoke_set(
         self,
         *,
@@ -716,7 +789,7 @@ class TrainingPipeline:
         for case in cases:
             case_id = str(case.get("id") or case.get("prompt") or "")
             expected = str(case.get("expected_outcome") or "")
-            task = tasks.get(case_id)
+            task, resolution = self._resolve_smoke_task(case_id, case, tasks)
             result: Dict[str, Any]
             if task is None:
                 result = {"outcome": "out_of_fragment", "reason": "unmapped_smoke_case"}
@@ -777,6 +850,8 @@ class TrainingPipeline:
                     "abstained": abstained_case,
                     "ceiling_reason": result.get("ceiling_reason"),
                     "unavailable": bool(result.get("unavailable", False)),
+                    "resolution": resolution,
+                    "backend": str((task or {}).get("backend") or ""),
                 }
             )
         required_contracts = list(
