@@ -1,7 +1,34 @@
 {
   "capped": 120,
+  "demand_triggered_installs": {
+    "ortools": {
+      "backend": "ortools",
+      "installed": "9.15.6755",
+      "recorded_at": "2026-12-28T12:58:04.144315+00:00"
+    },
+    "python-sat": {
+      "backend": "python-sat",
+      "installed": "1.9.dev28",
+      "recorded_at": "2026-12-28T12:58:04.144315+00:00"
+    }
+  },
   "escalation_counters": {
     "requires_sat_cp_sat_over_z3": 6
+  },
+  "escalation_resolved": {
+    "requires_sat_cp_sat_over_z3": {
+      "pending_gaps": 0,
+      "recorded_at": "2026-12-28T12:58:04.144315+00:00",
+      "resolved": true,
+      "resolved_gaps": [
+        "boolean|cnf_sat",
+        "constraint|cp_sat",
+        "constraint|integer_linear",
+        "logic|cnf_sat",
+        "optimization|cp_sat",
+        "optimization|integer_linear"
+      ]
+    }
   },
   "gaps": [
     {
@@ -23,7 +50,7 @@
       "actionable": true,
       "backend": "python-sat",
       "defer_reason": "demand_driven_optional_install",
-      "deferred": true,
+      "deferred": false,
       "detections": 7,
       "domain": "boolean",
       "first_seen": "2026-12-27T10:35:27.434172+00:00",
@@ -32,6 +59,9 @@
       "maturity_tier": "stable",
       "reason": "optional_package_missing:python-sat",
       "remediation": "pip install python-sat",
+      "resolved": true,
+      "resolved_at": "2026-12-28T12:58:04.144315+00:00",
+      "resolved_reason": "demand_triggered_optional_install",
       "root_cause": "optional_package_missing:python-sat",
       "synthesized": false,
       "variant": "cnf_sat"
@@ -40,7 +70,7 @@
       "actionable": true,
       "backend": "ortools",
       "defer_reason": "demand_driven_optional_install",
-      "deferred": true,
+      "deferred": false,
       "detections": 7,
       "domain": "constraint",
       "first_seen": "2026-12-27T10:35:27.434172+00:00",
@@ -49,6 +79,9 @@
       "maturity_tier": "stable",
       "reason": "optional_package_missing:ortools",
       "remediation": "pip install ortools",
+      "resolved": true,
+      "resolved_at": "2026-12-28T12:58:04.144315+00:00",
+      "resolved_reason": "demand_triggered_optional_install",
       "root_cause": "optional_package_missing:ortools",
       "synthesized": false,
       "variant": "cp_sat"
@@ -57,7 +90,7 @@
       "actionable": true,
       "backend": "ortools",
       "defer_reason": "demand_driven_optional_install",
-      "deferred": true,
+      "deferred": false,
       "detections": 7,
       "domain": "constraint",
       "first_seen": "2026-12-27T10:35:27.434172+00:00",
@@ -66,6 +99,9 @@
       "maturity_tier": "stable",
       "reason": "optional_package_missing:ortools",
       "remediation": "pip install ortools",
+      "resolved": true,
+      "resolved_at": "2026-12-28T12:58:04.144315+00:00",
+      "resolved_reason": "demand_triggered_optional_install",
       "root_cause": "optional_package_missing:ortools",
       "synthesized": false,
       "variant": "integer_linear"
@@ -104,7 +140,7 @@
       "actionable": true,
       "backend": "python-sat",
       "defer_reason": "demand_driven_optional_install",
-      "deferred": true,
+      "deferred": false,
       "detections": 7,
       "domain": "logic",
       "first_seen": "2026-12-27T10:35:27.434172+00:00",
@@ -113,6 +149,9 @@
       "maturity_tier": "stable",
       "reason": "optional_package_missing:python-sat",
       "remediation": "pip install python-sat",
+      "resolved": true,
+      "resolved_at": "2026-12-28T12:58:04.144315+00:00",
+      "resolved_reason": "demand_triggered_optional_install",
       "root_cause": "optional_package_missing:python-sat",
       "synthesized": false,
       "variant": "cnf_sat"
@@ -136,7 +175,7 @@
       "actionable": true,
       "backend": "ortools",
       "defer_reason": "demand_driven_optional_install",
-      "deferred": true,
+      "deferred": false,
       "detections": 7,
       "domain": "optimization",
       "first_seen": "2026-12-27T10:35:27.434172+00:00",
@@ -145,6 +184,9 @@
       "maturity_tier": "stable",
       "reason": "optional_package_missing:ortools",
       "remediation": "pip install ortools",
+      "resolved": true,
+      "resolved_at": "2026-12-28T12:58:04.144315+00:00",
+      "resolved_reason": "demand_triggered_optional_install",
       "root_cause": "optional_package_missing:ortools",
       "synthesized": false,
       "variant": "cp_sat"
@@ -153,7 +195,7 @@
       "actionable": true,
       "backend": "ortools",
       "defer_reason": "demand_driven_optional_install",
-      "deferred": true,
+      "deferred": false,
       "detections": 7,
       "domain": "optimization",
       "first_seen": "2026-12-27T10:35:27.434172+00:00",
@@ -162,6 +204,9 @@
       "maturity_tier": "stable",
       "reason": "optional_package_missing:ortools",
       "remediation": "pip install ortools",
+      "resolved": true,
+      "resolved_at": "2026-12-28T12:58:04.144315+00:00",
+      "resolved_reason": "demand_triggered_optional_install",
       "root_cause": "optional_package_missing:ortools",
       "synthesized": false,
       "variant": "integer_linear"
@@ -243,6 +288,6 @@
     }
   ],
   "total_detected": 15,
-  "updated_at": "2026-12-27T16:47:16.724020+00:00",
+  "updated_at": "2026-12-28T12:58:04.144315+00:00",
   "version": 1
 }

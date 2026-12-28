@@ -10,6 +10,54 @@
     }
   },
   "min_signal_samples": 1,
+  "offline_eval": {
+    "adapter_type": "lora",
+    "at": "2026-12-28T12:58:35.849663+00:00",
+    "candidate_metrics": {
+      "abstention_rate": 0.25,
+      "solver_contracts_ok": true,
+      "unit_validity": 0.5,
+      "verified_pass_rate": 0.75
+    },
+    "contract_passed": false,
+    "cycle": 5,
+    "manifest": "data/training/adapters/lora_manifest.json",
+    "offline_eval_only": true,
+    "trained_weights": false,
+    "violations": [
+      "unit_validity_below_floor"
+    ]
+  },
+  "offline_eval_contract_state": {
+    "base_metrics": {
+      "abstention_rate": 0.25,
+      "solver_contracts_ok": true,
+      "unit_validity": 0.5,
+      "verified_pass_rate": 0.75
+    },
+    "contract": {
+      "max_abstention_rate": 0.5,
+      "max_regression_vs_base": 0.05,
+      "min_verified_pass_rate": 0.6,
+      "required_solver_contracts": [
+        "solve",
+        "check_witness"
+      ],
+      "smoke_eval_set": "data/training/smoke_eval.jsonl",
+      "unit_validity_floor": 0.9
+    },
+    "metrics": {
+      "abstention_rate": 0.25,
+      "solver_contracts_ok": true,
+      "unit_validity": 0.5,
+      "verified_pass_rate": 0.75
+    },
+    "passed": false,
+    "smoke_eval_set": "data/training/smoke_eval.jsonl",
+    "violations": [
+      "unit_validity_below_floor"
+    ]
+  },
   "outcome_counts": {
     "disproved_with_counterexample": 9,
     "proved": 10,
@@ -119,6 +167,6 @@
   "signal_samples": 19,
   "trigger_block_reason": null,
   "trigger_threshold": 32,
-  "updated_at": "2026-12-27T16:57:23.149164+00:00",
+  "updated_at": "2026-12-28T12:58:35.850690+00:00",
   "version": 1
 }

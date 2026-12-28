@@ -259,9 +259,42 @@
   ],
   "mismatches": [],
   "ok": true,
+  "sat_cp_sat_parity": {
+    "checked_backends": [
+      "python-sat",
+      "ortools"
+    ],
+    "checks": [
+      {
+        "consistent": true,
+        "expected_satisfiable": true,
+        "id": "shared_formula_sat",
+        "mismatch": false,
+        "reason": "consistent",
+        "verdicts": {
+          "ortools": "sat",
+          "python-sat": "sat"
+        }
+      },
+      {
+        "consistent": true,
+        "expected_satisfiable": false,
+        "id": "shared_formula_unsat",
+        "mismatch": false,
+        "reason": "consistent",
+        "verdicts": {
+          "ortools": "unsat",
+          "python-sat": "unsat"
+        }
+      }
+    ],
+    "mismatches": [],
+    "ok": true,
+    "translation_semantic_mismatch": false
+  },
   "schema_version": 1,
   "translation_semantic_mismatch": false,
   "unavailable_backends": [],
-  "updated_at": "2026-12-27T16:52:22.272957+00:00",
+  "updated_at": "2026-12-28T12:58:04.138933+00:00",
   "version": 1
 }

@@ -1,0 +1,1188 @@
+{
+  "adapter_pointer": {
+    "active_adapter": "base",
+    "previous_known_good_adapter": "base",
+    "rollback_reason": null
+  },
+  "baked": {
+    "160c613895e5e7f501c174f9": {
+      "axioms": [
+        "classical_logic",
+        "field_axioms_Q",
+        "ordering_axioms_Q"
+      ],
+      "bytes": 152,
+      "capability_id": "seed:seed_stdlib_fraction_mismatch",
+      "constraints": [
+        "1/2 + 1/3",
+        "4/5"
+      ],
+      "digest": "4dd0916b77cf274646b02954",
+      "fingerprint": {
+        "axiom_set_hash": "bfcbd9603b5a47383a9c9055",
+        "logic_system": "quantifier-free exact arithmetic over Q",
+        "spec_hash": "4dd0916b77cf274646b02954",
+        "unit_signature": "dimensionless"
+      },
+      "hit_count": 3,
+      "kind": "solver_adapter",
+      "last_used_cycle": 3,
+      "logic_system": "quantifier-free exact arithmetic over Q",
+      "payload": {
+        "backend": "stdlib_exact",
+        "domain": "arithmetic",
+        "family": "rational_identity",
+        "kind": "rational",
+        "lhs": "1/2 + 1/3",
+        "rhs": "4/5",
+        "variant": "exact_fraction"
+      },
+      "promoted_at": "2026-12-28T12:57:13.909991+00:00",
+      "promoted_cycle": 3,
+      "rolling_hits": 3,
+      "rolling_window_hits": [
+        1,
+        2,
+        3
+      ],
+      "signature": "160c613895e5e7f501c174f9",
+      "spec": {
+        "backend": "stdlib_exact",
+        "domain": "arithmetic",
+        "family": "rational_identity",
+        "kind": "rational",
+        "lhs": "1/2 + 1/3",
+        "rhs": "4/5",
+        "variant": "exact_fraction"
+      },
+      "unit_signature": "dimensionless"
+    },
+    "26ac3e83a3a7caea99be13b1": {
+      "axioms": [
+        "classical_logic",
+        "theory_of_integers",
+        "theory_of_bitvectors"
+      ],
+      "bytes": 136,
+      "capability_id": "seed:seed_z3_bv_mask_bound",
+      "constraints": null,
+      "digest": "681fe1cc99658260d901cb8c",
+      "fingerprint": {
+        "axiom_set_hash": "1d10d879227051e0c2e2b47d",
+        "logic_system": "SMT-LIB2: first-order logic modulo theories",
+        "spec_hash": "681fe1cc99658260d901cb8c",
+        "unit_signature": "dimensionless"
+      },
+      "hit_count": 3,
+      "kind": "solver_adapter",
+      "last_used_cycle": 3,
+      "logic_system": "SMT-LIB2: first-order logic modulo theories",
+      "payload": {
+        "backend": "z3-solver",
+        "claim": "ForAll([x], ULE(x & 15, 15))",
+        "domain": "bitvector",
+        "family": "smt_bv",
+        "kind": "smt_bv",
+        "variant": "smt_bv"
+      },
+      "promoted_at": "2026-12-28T12:57:13.939086+00:00",
+      "promoted_cycle": 3,
+      "rolling_hits": 3,
+      "rolling_window_hits": [
+        1,
+        2,
+        3
+      ],
+      "signature": "26ac3e83a3a7caea99be13b1",
+      "spec": {
+        "backend": "z3-solver",
+        "claim": "ForAll([x], ULE(x & 15, 15))",
+        "domain": "bitvector",
+        "family": "smt_bv",
+        "kind": "smt_bv",
+        "variant": "smt_bv"
+      },
+      "unit_signature": "dimensionless"
+    },
+    "2dff4d6b9a40d3a715a31aa8": {
+      "axioms": [
+        "classical_logic",
+        "field_axioms_Q",
+        "ordering_axioms_Q"
+      ],
+      "bytes": 145,
+      "capability_id": "seed:seed_stdlib_fraction_equivalent",
+      "constraints": [
+        "2/4",
+        "1/2"
+      ],
+      "digest": "8c4762531e1e9c6c6355c4ff",
+      "fingerprint": {
+        "axiom_set_hash": "bfcbd9603b5a47383a9c9055",
+        "logic_system": "quantifier-free exact arithmetic over Q",
+        "spec_hash": "8c4762531e1e9c6c6355c4ff",
+        "unit_signature": "dimensionless"
+      },
+      "hit_count": 3,
+      "kind": "solver_adapter",
+      "last_used_cycle": 3,
+      "logic_system": "quantifier-free exact arithmetic over Q",
+      "payload": {
+        "backend": "stdlib_exact",
+        "domain": "rationals",
+        "family": "rational_identity",
+        "kind": "rational",
+        "lhs": "2/4",
+        "rhs": "1/2",
+        "variant": "exact_fraction"
+      },
+      "promoted_at": "2026-12-28T12:57:13.904410+00:00",
+      "promoted_cycle": 3,
+      "rolling_hits": 3,
+      "rolling_window_hits": [
+        1,
+        2,
+        3
+      ],
+      "signature": "2dff4d6b9a40d3a715a31aa8",
+      "spec": {
+        "backend": "stdlib_exact",
+        "domain": "rationals",
+        "family": "rational_identity",
+        "kind": "rational",
+        "lhs": "2/4",
+        "rhs": "1/2",
+        "variant": "exact_fraction"
+      },
+      "unit_signature": "dimensionless"
+    },
+    "4c42b3a9d6761cbea54ddbfb": {
+      "axioms": [
+        "classical_logic",
+        "field_axioms_Q",
+        "ordering_axioms_Q"
+      ],
+      "bytes": 148,
+      "capability_id": "seed:seed_stdlib_fraction_boundary",
+      "constraints": [
+        "7/3 - 2/3",
+        "5/3"
+      ],
+      "digest": "8f81f99006139240ca5e34fc",
+      "fingerprint": {
+        "axiom_set_hash": "bfcbd9603b5a47383a9c9055",
+        "logic_system": "quantifier-free exact arithmetic over Q",
+        "spec_hash": "8f81f99006139240ca5e34fc",
+        "unit_signature": "dimensionless"
+      },
+      "hit_count": 3,
+      "kind": "solver_adapter",
+      "last_used_cycle": 3,
+      "logic_system": "quantifier-free exact arithmetic over Q",
+      "payload": {
+        "backend": "stdlib_exact",
+        "domain": "arithmetic",
+        "family": "exact_fraction",
+        "kind": "rational",
+        "lhs": "7/3 - 2/3",
+        "rhs": "5/3",
+        "variant": "exact_decimal"
+      },
+      "promoted_at": "2026-12-28T12:57:13.901820+00:00",
+      "promoted_cycle": 3,
+      "rolling_hits": 3,
+      "rolling_window_hits": [
+        1,
+        2,
+        3
+      ],
+      "signature": "4c42b3a9d6761cbea54ddbfb",
+      "spec": {
+        "backend": "stdlib_exact",
+        "domain": "arithmetic",
+        "family": "exact_fraction",
+        "kind": "rational",
+        "lhs": "7/3 - 2/3",
+        "rhs": "5/3",
+        "variant": "exact_decimal"
+      },
+      "unit_signature": "dimensionless"
+    },
+    "4ed20531b5ce7610b0103cac": {
+      "axioms": [
+        "classical_logic",
+        "theory_of_integers",
+        "theory_of_bitvectors"
+      ],
+      "bytes": 136,
+      "capability_id": "seed:seed_z3_bv_mask_mismatch",
+      "constraints": null,
+      "digest": "358bb296c77815c215fd5eda",
+      "fingerprint": {
+        "axiom_set_hash": "1d10d879227051e0c2e2b47d",
+        "logic_system": "SMT-LIB2: first-order logic modulo theories",
+        "spec_hash": "358bb296c77815c215fd5eda",
+        "unit_signature": "dimensionless"
+      },
+      "hit_count": 3,
+      "kind": "solver_adapter",
+      "last_used_cycle": 3,
+      "logic_system": "SMT-LIB2: first-order logic modulo theories",
+      "payload": {
+        "backend": "z3-solver",
+        "claim": "ForAll([x], ULE(x & 15, 14))",
+        "domain": "bitvector",
+        "family": "smt_bv",
+        "kind": "smt_bv",
+        "variant": "smt_bv"
+      },
+      "promoted_at": "2026-12-28T12:57:13.943709+00:00",
+      "promoted_cycle": 3,
+      "rolling_hits": 3,
+      "rolling_window_hits": [
+        1,
+        2,
+        3
+      ],
+      "signature": "4ed20531b5ce7610b0103cac",
+      "spec": {
+        "backend": "z3-solver",
+        "claim": "ForAll([x], ULE(x & 15, 14))",
+        "domain": "bitvector",
+        "family": "smt_bv",
+        "kind": "smt_bv",
+        "variant": "smt_bv"
+      },
+      "unit_signature": "dimensionless"
+    },
+    "71c313f4d21ae1fd48c06a9a": {
+      "axioms": [
+        "classical_logic",
+        "theory_of_integers",
+        "theory_of_bitvectors"
+      ],
+      "bytes": 161,
+      "capability_id": "seed:seed_z3_lia_negated_invariant",
+      "constraints": [
+        "x + y == 10",
+        "x - y == 2"
+      ],
+      "digest": "3b68663d7815c655f4ed426c",
+      "fingerprint": {
+        "axiom_set_hash": "1d10d879227051e0c2e2b47d",
+        "logic_system": "SMT-LIB2: first-order logic modulo theories",
+        "spec_hash": "3b68663d7815c655f4ed426c",
+        "unit_signature": "dimensionless"
+      },
+      "hit_count": 3,
+      "kind": "solver_adapter",
+      "last_used_cycle": 3,
+      "logic_system": "SMT-LIB2: first-order logic modulo theories",
+      "payload": {
+        "backend": "z3-solver",
+        "claim": "x == 5",
+        "constraints": [
+          "x + y == 10",
+          "x - y == 2"
+        ],
+        "domain": "arithmetic",
+        "family": "smt_lia",
+        "kind": "smt_lia",
+        "variant": "smt_lia"
+      },
+      "promoted_at": "2026-12-28T12:57:13.948476+00:00",
+      "promoted_cycle": 3,
+      "rolling_hits": 3,
+      "rolling_window_hits": [
+        1,
+        2,
+        3
+      ],
+      "signature": "71c313f4d21ae1fd48c06a9a",
+      "spec": {
+        "backend": "z3-solver",
+        "claim": "x == 5",
+        "constraints": [
+          "x + y == 10",
+          "x - y == 2"
+        ],
+        "domain": "arithmetic",
+        "family": "smt_lia",
+        "kind": "smt_lia",
+        "variant": "smt_lia"
+      },
+      "unit_signature": "dimensionless"
+    },
+    "78d1b75fb96c23ef1015f854": {
+      "axioms": [
+        "reflexivity",
+        "symmetry",
+        "transitivity",
+        "congruence"
+      ],
+      "bytes": 185,
+      "capability_id": "seed:seed_egraph_expansion_match",
+      "constraints": [
+        "(x + 1) ** 2",
+        "x ** 2 + 2 * x + 1"
+      ],
+      "digest": "8e1c8f7f73d307ceccce9d9f",
+      "fingerprint": {
+        "axiom_set_hash": "2eb452fa1dd3a170076c398c",
+        "logic_system": "equational logic with congruence closure",
+        "spec_hash": "8e1c8f7f73d307ceccce9d9f",
+        "unit_signature": "dimensionless"
+      },
+      "hit_count": 3,
+      "kind": "solver_adapter",
+      "last_used_cycle": 3,
+      "logic_system": "equational logic with congruence closure",
+      "payload": {
+        "backend": "egraph_engine",
+        "domain": "rewriting",
+        "family": "algebra_sample",
+        "kind": "egraph_equivalence",
+        "lhs": "(x + 1) ** 2",
+        "rhs": "x ** 2 + 2 * x + 1",
+        "variant": "equivalence_saturation"
+      },
+      "promoted_at": "2026-12-28T12:57:12.754296+00:00",
+      "promoted_cycle": 3,
+      "rolling_hits": 3,
+      "rolling_window_hits": [
+        1,
+        2,
+        3
+      ],
+      "signature": "78d1b75fb96c23ef1015f854",
+      "spec": {
+        "backend": "egraph_engine",
+        "domain": "rewriting",
+        "family": "algebra_sample",
+        "kind": "egraph_equivalence",
+        "lhs": "(x + 1) ** 2",
+        "rhs": "x ** 2 + 2 * x + 1",
+        "variant": "equivalence_saturation"
+      },
+      "unit_signature": "dimensionless"
+    },
+    "7c98a8e15423f8c4e3ac78d8": {
+      "axioms": [
+        "field_axioms",
+        "algebraic_identities"
+      ],
+      "bytes": 159,
+      "capability_id": "seed:seed_sympy_pythagorean_identity",
+      "constraints": [
+        "sin(x) ** 2 + cos(x) ** 2",
+        "1"
+      ],
+      "digest": "bd521a911b0603ceb91d3fbf",
+      "fingerprint": {
+        "axiom_set_hash": "ca65c415c6aca96d98afeaae",
+        "logic_system": "exact symbolic algebra / term rewriting",
+        "spec_hash": "bd521a911b0603ceb91d3fbf",
+        "unit_signature": "dimensionless"
+      },
+      "hit_count": 3,
+      "kind": "solver_adapter",
+      "last_used_cycle": 3,
+      "logic_system": "exact symbolic algebra / term rewriting",
+      "payload": {
+        "backend": "sympy",
+        "domain": "algebra",
+        "family": "exact_symbolic",
+        "kind": "sympy_identity",
+        "lhs": "sin(x) ** 2 + cos(x) ** 2",
+        "rhs": "1",
+        "variant": "exact_symbolic"
+      },
+      "promoted_at": "2026-12-28T12:57:13.934771+00:00",
+      "promoted_cycle": 3,
+      "rolling_hits": 3,
+      "rolling_window_hits": [
+        1,
+        2,
+        3
+      ],
+      "signature": "7c98a8e15423f8c4e3ac78d8",
+      "spec": {
+        "backend": "sympy",
+        "domain": "algebra",
+        "family": "exact_symbolic",
+        "kind": "sympy_identity",
+        "lhs": "sin(x) ** 2 + cos(x) ** 2",
+        "rhs": "1",
+        "variant": "exact_symbolic"
+      },
+      "unit_signature": "dimensionless"
+    },
+    "819e630610678310e7ba3ee5": {
+      "axioms": [
+        "classical_logic",
+        "field_axioms_Q",
+        "ordering_axioms_Q"
+      ],
+      "bytes": 152,
+      "capability_id": "seed:seed_stdlib_fraction_identity",
+      "constraints": [
+        "1/3 + 1/6",
+        "1/2"
+      ],
+      "digest": "79fc99003b7db755747c9f26",
+      "fingerprint": {
+        "axiom_set_hash": "bfcbd9603b5a47383a9c9055",
+        "logic_system": "quantifier-free exact arithmetic over Q",
+        "spec_hash": "79fc99003b7db755747c9f26",
+        "unit_signature": "dimensionless"
+      },
+      "hit_count": 3,
+      "kind": "solver_adapter",
+      "last_used_cycle": 3,
+      "logic_system": "quantifier-free exact arithmetic over Q",
+      "payload": {
+        "backend": "stdlib_exact",
+        "domain": "arithmetic",
+        "family": "rational_identity",
+        "kind": "rational",
+        "lhs": "1/3 + 1/6",
+        "rhs": "1/2",
+        "variant": "exact_fraction"
+      },
+      "promoted_at": "2026-12-28T12:57:13.907255+00:00",
+      "promoted_cycle": 3,
+      "rolling_hits": 3,
+      "rolling_window_hits": [
+        1,
+        2,
+        3
+      ],
+      "signature": "819e630610678310e7ba3ee5",
+      "spec": {
+        "backend": "stdlib_exact",
+        "domain": "arithmetic",
+        "family": "rational_identity",
+        "kind": "rational",
+        "lhs": "1/3 + 1/6",
+        "rhs": "1/2",
+        "variant": "exact_fraction"
+      },
+      "unit_signature": "dimensionless"
+    },
+    "ab9839cb439ff15550c6ac03": {
+      "axioms": [
+        "multiplicative unit algebra"
+      ],
+      "bytes": 145,
+      "capability_id": "seed:seed_pint_incompatible_dimension",
+      "constraints": [
+        "1 m + 1 s",
+        "2 m"
+      ],
+      "digest": "81e8104996e5d5db0ec292f7",
+      "fingerprint": {
+        "axiom_set_hash": "1066bbb18b44490cb588e447",
+        "logic_system": "dimensional algebra (model-level units)",
+        "spec_hash": "81e8104996e5d5db0ec292f7",
+        "unit_signature": "pint_unavailable"
+      },
+      "hit_count": 3,
+      "kind": "solver_adapter",
+      "last_used_cycle": 3,
+      "logic_system": "dimensional algebra (model-level units)",
+      "payload": {
+        "backend": "pint",
+        "domain": "dimensional_analysis",
+        "family": "unit_check",
+        "kind": "unit_check",
+        "lhs": "1 m + 1 s",
+        "rhs": "2 m",
+        "variant": "unit_check"
+      },
+      "promoted_at": "2026-12-28T12:57:13.101412+00:00",
+      "promoted_cycle": 3,
+      "rolling_hits": 3,
+      "rolling_window_hits": [
+        1,
+        2,
+        3
+      ],
+      "signature": "ab9839cb439ff15550c6ac03",
+      "spec": {
+        "backend": "pint",
+        "domain": "dimensional_analysis",
+        "family": "unit_check",
+        "kind": "unit_check",
+        "lhs": "1 m + 1 s",
+        "rhs": "2 m",
+        "variant": "unit_check"
+      },
+      "unit_signature": "pint_unavailable"
+    },
+    "c573bf83fed45272c01e8ad7": {
+      "axioms": [
+        "multiplicative unit algebra"
+      ],
+      "bytes": 149,
+      "capability_id": "seed:seed_pint_speed_time_distance",
+      "constraints": [
+        "5 m/s * 2 s",
+        "10 m"
+      ],
+      "digest": "4a06fdad04cf4709df1dc8f2",
+      "fingerprint": {
+        "axiom_set_hash": "1066bbb18b44490cb588e447",
+        "logic_system": "dimensional algebra (model-level units)",
+        "spec_hash": "4a06fdad04cf4709df1dc8f2",
+        "unit_signature": "[length]|[length]"
+      },
+      "hit_count": 3,
+      "kind": "solver_adapter",
+      "last_used_cycle": 3,
+      "logic_system": "dimensional algebra (model-level units)",
+      "payload": {
+        "backend": "pint",
+        "domain": "dimensional_analysis",
+        "family": "unit_scaled",
+        "kind": "unit_check",
+        "lhs": "5 m/s * 2 s",
+        "rhs": "10 m",
+        "variant": "unit_check"
+      },
+      "promoted_at": "2026-12-28T12:57:13.454275+00:00",
+      "promoted_cycle": 3,
+      "rolling_hits": 3,
+      "rolling_window_hits": [
+        1,
+        2,
+        3
+      ],
+      "signature": "c573bf83fed45272c01e8ad7",
+      "spec": {
+        "backend": "pint",
+        "domain": "dimensional_analysis",
+        "family": "unit_scaled",
+        "kind": "unit_check",
+        "lhs": "5 m/s * 2 s",
+        "rhs": "10 m",
+        "variant": "unit_check"
+      },
+      "unit_signature": "[length]|[length]"
+    },
+    "cde3119beb3a3600c3fe6875": {
+      "axioms": [
+        "multiplicative unit algebra"
+      ],
+      "bytes": 151,
+      "capability_id": "seed:seed_pint_value_mismatch",
+      "constraints": [
+        "12 km / 2 h",
+        "5 km/h"
+      ],
+      "digest": "2fed4c59fc57bf809f347465",
+      "fingerprint": {
+        "axiom_set_hash": "1066bbb18b44490cb588e447",
+        "logic_system": "dimensional algebra (model-level units)",
+        "spec_hash": "2fed4c59fc57bf809f347465",
+        "unit_signature": "[length] * [time]|[length] / [time]"
+      },
+      "hit_count": 3,
+      "kind": "solver_adapter",
+      "last_used_cycle": 3,
+      "logic_system": "dimensional algebra (model-level units)",
+      "payload": {
+        "backend": "pint",
+        "domain": "dimensional_analysis",
+        "family": "unit_scaled",
+        "kind": "unit_check",
+        "lhs": "12 km / 2 h",
+        "rhs": "5 km/h",
+        "variant": "unit_check"
+      },
+      "promoted_at": "2026-12-28T12:57:13.839526+00:00",
+      "promoted_cycle": 3,
+      "rolling_hits": 3,
+      "rolling_window_hits": [
+        1,
+        2,
+        3
+      ],
+      "signature": "cde3119beb3a3600c3fe6875",
+      "spec": {
+        "backend": "pint",
+        "domain": "dimensional_analysis",
+        "family": "unit_scaled",
+        "kind": "unit_check",
+        "lhs": "12 km / 2 h",
+        "rhs": "5 km/h",
+        "variant": "unit_check"
+      },
+      "unit_signature": "[length] * [time]|[length] / [time]"
+    },
+    "d4743628982c95c2532dcfe4": {
+      "axioms": [
+        "classical_logic",
+        "theory_of_integers",
+        "theory_of_bitvectors"
+      ],
+      "bytes": 156,
+      "capability_id": "seed:seed_z3_lia_witness",
+      "constraints": [
+        "x + y == 10",
+        "x - y == 2"
+      ],
+      "digest": "8977c135e7aa88c9f458d4fd",
+      "fingerprint": {
+        "axiom_set_hash": "1d10d879227051e0c2e2b47d",
+        "logic_system": "SMT-LIB2: first-order logic modulo theories",
+        "spec_hash": "8977c135e7aa88c9f458d4fd",
+        "unit_signature": "dimensionless"
+      },
+      "hit_count": 3,
+      "kind": "solver_adapter",
+      "last_used_cycle": 3,
+      "logic_system": "SMT-LIB2: first-order logic modulo theories",
+      "payload": {
+        "backend": "z3-solver",
+        "claim": "x == 6",
+        "constraints": [
+          "x + y == 10",
+          "x - y == 2"
+        ],
+        "domain": "logic",
+        "family": "smt_lia",
+        "kind": "smt_lia",
+        "variant": "smt_lia"
+      },
+      "promoted_at": "2026-12-28T12:57:13.952352+00:00",
+      "promoted_cycle": 3,
+      "rolling_hits": 3,
+      "rolling_window_hits": [
+        1,
+        2,
+        3
+      ],
+      "signature": "d4743628982c95c2532dcfe4",
+      "spec": {
+        "backend": "z3-solver",
+        "claim": "x == 6",
+        "constraints": [
+          "x + y == 10",
+          "x - y == 2"
+        ],
+        "domain": "logic",
+        "family": "smt_lia",
+        "kind": "smt_lia",
+        "variant": "smt_lia"
+      },
+      "unit_signature": "dimensionless"
+    },
+    "d80f951a524dc37f055d0263": {
+      "axioms": [
+        "reflexivity",
+        "symmetry",
+        "transitivity",
+        "congruence"
+      ],
+      "bytes": 177,
+      "capability_id": "seed:seed_egraph_expansion_mismatch",
+      "constraints": [
+        "(x + 1) ** 2",
+        "x ** 2 + 1"
+      ],
+      "digest": "fd66f426435d29f100b2f307",
+      "fingerprint": {
+        "axiom_set_hash": "2eb452fa1dd3a170076c398c",
+        "logic_system": "equational logic with congruence closure",
+        "spec_hash": "fd66f426435d29f100b2f307",
+        "unit_signature": "dimensionless"
+      },
+      "hit_count": 3,
+      "kind": "solver_adapter",
+      "last_used_cycle": 3,
+      "logic_system": "equational logic with congruence closure",
+      "payload": {
+        "backend": "egraph_engine",
+        "domain": "rewriting",
+        "family": "algebra_sample",
+        "kind": "egraph_equivalence",
+        "lhs": "(x + 1) ** 2",
+        "rhs": "x ** 2 + 1",
+        "variant": "equivalence_saturation"
+      },
+      "promoted_at": "2026-12-28T12:57:13.104720+00:00",
+      "promoted_cycle": 3,
+      "rolling_hits": 3,
+      "rolling_window_hits": [
+        1,
+        2,
+        3
+      ],
+      "signature": "d80f951a524dc37f055d0263",
+      "spec": {
+        "backend": "egraph_engine",
+        "domain": "rewriting",
+        "family": "algebra_sample",
+        "kind": "egraph_equivalence",
+        "lhs": "(x + 1) ** 2",
+        "rhs": "x ** 2 + 1",
+        "variant": "equivalence_saturation"
+      },
+      "unit_signature": "dimensionless"
+    },
+    "da071abc45d07561aedbc5e1": {
+      "axioms": [
+        "field_axioms",
+        "algebraic_identities"
+      ],
+      "bytes": 155,
+      "capability_id": "seed:seed_sympy_missing_cross_term",
+      "constraints": [
+        "(x + 1) ** 2",
+        "x ** 2 + 1"
+      ],
+      "digest": "6a514a05fb385312a95a550f",
+      "fingerprint": {
+        "axiom_set_hash": "ca65c415c6aca96d98afeaae",
+        "logic_system": "exact symbolic algebra / term rewriting",
+        "spec_hash": "6a514a05fb385312a95a550f",
+        "unit_signature": "dimensionless"
+      },
+      "hit_count": 3,
+      "kind": "solver_adapter",
+      "last_used_cycle": 3,
+      "logic_system": "exact symbolic algebra / term rewriting",
+      "payload": {
+        "backend": "sympy",
+        "domain": "algebra",
+        "family": "algebra_sample",
+        "kind": "sympy_identity",
+        "lhs": "(x + 1) ** 2",
+        "rhs": "x ** 2 + 1",
+        "variant": "exact_symbolic"
+      },
+      "promoted_at": "2026-12-28T12:57:13.917079+00:00",
+      "promoted_cycle": 3,
+      "rolling_hits": 3,
+      "rolling_window_hits": [
+        1,
+        2,
+        3
+      ],
+      "signature": "da071abc45d07561aedbc5e1",
+      "spec": {
+        "backend": "sympy",
+        "domain": "algebra",
+        "family": "algebra_sample",
+        "kind": "sympy_identity",
+        "lhs": "(x + 1) ** 2",
+        "rhs": "x ** 2 + 1",
+        "variant": "exact_symbolic"
+      },
+      "unit_signature": "dimensionless"
+    },
+    "f3f17702f4861bdaa00e683b": {
+      "axioms": [
+        "field_axioms",
+        "algebraic_identities"
+      ],
+      "bytes": 163,
+      "capability_id": "seed:seed_sympy_binomial_expansion",
+      "constraints": [
+        "(x + 1) ** 2",
+        "x ** 2 + 2 * x + 1"
+      ],
+      "digest": "c28a6536585b72dedc32f158",
+      "fingerprint": {
+        "axiom_set_hash": "ca65c415c6aca96d98afeaae",
+        "logic_system": "exact symbolic algebra / term rewriting",
+        "spec_hash": "c28a6536585b72dedc32f158",
+        "unit_signature": "dimensionless"
+      },
+      "hit_count": 3,
+      "kind": "solver_adapter",
+      "last_used_cycle": 3,
+      "logic_system": "exact symbolic algebra / term rewriting",
+      "payload": {
+        "backend": "sympy",
+        "domain": "algebra",
+        "family": "algebra_sample",
+        "kind": "sympy_identity",
+        "lhs": "(x + 1) ** 2",
+        "rhs": "x ** 2 + 2 * x + 1",
+        "variant": "exact_symbolic"
+      },
+      "promoted_at": "2026-12-28T12:57:13.898663+00:00",
+      "promoted_cycle": 3,
+      "rolling_hits": 3,
+      "rolling_window_hits": [
+        1,
+        2,
+        3
+      ],
+      "signature": "f3f17702f4861bdaa00e683b",
+      "spec": {
+        "backend": "sympy",
+        "domain": "algebra",
+        "family": "algebra_sample",
+        "kind": "sympy_identity",
+        "lhs": "(x + 1) ** 2",
+        "rhs": "x ** 2 + 2 * x + 1",
+        "variant": "exact_symbolic"
+      },
+      "unit_signature": "dimensionless"
+    }
+  },
+  "config": {
+    "capacity_bytes": 262144,
+    "cooldown_cycles": 8,
+    "ephemeral_ttl_cycles": 1,
+    "idle_cycles": 12,
+    "max_ephemeral_slots": 8,
+    "max_slots": 24,
+    "promotion_min_hits": 3,
+    "require_parity": true,
+    "rolling_window_cycles": 8
+  },
+  "cooldown_digests": {},
+  "counters": {
+    "blocked_capacity_promotions": 0,
+    "blocked_cooldown_promotions": 0,
+    "blocked_drift_evictions": 0,
+    "blocked_drift_promotions": 0,
+    "capacity_evictions": 0,
+    "ephemeral_created": 48,
+    "ephemeral_destroyed": 48,
+    "ephemeral_expired": 0,
+    "evictions": 0,
+    "idle_evictions": 0,
+    "promotions": 16
+  },
+  "last_cycle": 3,
+  "quarantined": [],
+  "schema_version": 1,
+  "updated_at": "2026-12-28T12:57:13.958756+00:00",
+  "usage": {
+    "160c613895e5e7f501c174f9": {
+      "capability_id": "seed:seed_stdlib_fraction_mismatch",
+      "digest": "4dd0916b77cf274646b02954",
+      "fingerprint": {
+        "axiom_set_hash": "bfcbd9603b5a47383a9c9055",
+        "logic_system": "quantifier-free exact arithmetic over Q",
+        "spec_hash": "4dd0916b77cf274646b02954",
+        "unit_signature": "dimensionless"
+      },
+      "hit_count": 3,
+      "kind": "solver_adapter",
+      "last_used_cycle": 3,
+      "rolling_hits": 3,
+      "rolling_window_hits": [
+        1,
+        2,
+        3
+      ],
+      "signature": "160c613895e5e7f501c174f9"
+    },
+    "26ac3e83a3a7caea99be13b1": {
+      "capability_id": "seed:seed_z3_bv_mask_bound",
+      "digest": "681fe1cc99658260d901cb8c",
+      "fingerprint": {
+        "axiom_set_hash": "1d10d879227051e0c2e2b47d",
+        "logic_system": "SMT-LIB2: first-order logic modulo theories",
+        "spec_hash": "681fe1cc99658260d901cb8c",
+        "unit_signature": "dimensionless"
+      },
+      "hit_count": 3,
+      "kind": "solver_adapter",
+      "last_used_cycle": 3,
+      "rolling_hits": 3,
+      "rolling_window_hits": [
+        1,
+        2,
+        3
+      ],
+      "signature": "26ac3e83a3a7caea99be13b1"
+    },
+    "2dff4d6b9a40d3a715a31aa8": {
+      "capability_id": "seed:seed_stdlib_fraction_equivalent",
+      "digest": "8c4762531e1e9c6c6355c4ff",
+      "fingerprint": {
+        "axiom_set_hash": "bfcbd9603b5a47383a9c9055",
+        "logic_system": "quantifier-free exact arithmetic over Q",
+        "spec_hash": "8c4762531e1e9c6c6355c4ff",
+        "unit_signature": "dimensionless"
+      },
+      "hit_count": 3,
+      "kind": "solver_adapter",
+      "last_used_cycle": 3,
+      "rolling_hits": 3,
+      "rolling_window_hits": [
+        1,
+        2,
+        3
+      ],
+      "signature": "2dff4d6b9a40d3a715a31aa8"
+    },
+    "4c42b3a9d6761cbea54ddbfb": {
+      "capability_id": "seed:seed_stdlib_fraction_boundary",
+      "digest": "8f81f99006139240ca5e34fc",
+      "fingerprint": {
+        "axiom_set_hash": "bfcbd9603b5a47383a9c9055",
+        "logic_system": "quantifier-free exact arithmetic over Q",
+        "spec_hash": "8f81f99006139240ca5e34fc",
+        "unit_signature": "dimensionless"
+      },
+      "hit_count": 3,
+      "kind": "solver_adapter",
+      "last_used_cycle": 3,
+      "rolling_hits": 3,
+      "rolling_window_hits": [
+        1,
+        2,
+        3
+      ],
+      "signature": "4c42b3a9d6761cbea54ddbfb"
+    },
+    "4ed20531b5ce7610b0103cac": {
+      "capability_id": "seed:seed_z3_bv_mask_mismatch",
+      "digest": "358bb296c77815c215fd5eda",
+      "fingerprint": {
+        "axiom_set_hash": "1d10d879227051e0c2e2b47d",
+        "logic_system": "SMT-LIB2: first-order logic modulo theories",
+        "spec_hash": "358bb296c77815c215fd5eda",
+        "unit_signature": "dimensionless"
+      },
+      "hit_count": 3,
+      "kind": "solver_adapter",
+      "last_used_cycle": 3,
+      "rolling_hits": 3,
+      "rolling_window_hits": [
+        1,
+        2,
+        3
+      ],
+      "signature": "4ed20531b5ce7610b0103cac"
+    },
+    "71c313f4d21ae1fd48c06a9a": {
+      "capability_id": "seed:seed_z3_lia_negated_invariant",
+      "digest": "3b68663d7815c655f4ed426c",
+      "fingerprint": {
+        "axiom_set_hash": "1d10d879227051e0c2e2b47d",
+        "logic_system": "SMT-LIB2: first-order logic modulo theories",
+        "spec_hash": "3b68663d7815c655f4ed426c",
+        "unit_signature": "dimensionless"
+      },
+      "hit_count": 3,
+      "kind": "solver_adapter",
+      "last_used_cycle": 3,
+      "rolling_hits": 3,
+      "rolling_window_hits": [
+        1,
+        2,
+        3
+      ],
+      "signature": "71c313f4d21ae1fd48c06a9a"
+    },
+    "78d1b75fb96c23ef1015f854": {
+      "capability_id": "seed:seed_egraph_expansion_match",
+      "digest": "8e1c8f7f73d307ceccce9d9f",
+      "fingerprint": {
+        "axiom_set_hash": "2eb452fa1dd3a170076c398c",
+        "logic_system": "equational logic with congruence closure",
+        "spec_hash": "8e1c8f7f73d307ceccce9d9f",
+        "unit_signature": "dimensionless"
+      },
+      "hit_count": 3,
+      "kind": "solver_adapter",
+      "last_used_cycle": 3,
+      "rolling_hits": 3,
+      "rolling_window_hits": [
+        1,
+        2,
+        3
+      ],
+      "signature": "78d1b75fb96c23ef1015f854"
+    },
+    "7c98a8e15423f8c4e3ac78d8": {
+      "capability_id": "seed:seed_sympy_pythagorean_identity",
+      "digest": "bd521a911b0603ceb91d3fbf",
+      "fingerprint": {
+        "axiom_set_hash": "ca65c415c6aca96d98afeaae",
+        "logic_system": "exact symbolic algebra / term rewriting",
+        "spec_hash": "bd521a911b0603ceb91d3fbf",
+        "unit_signature": "dimensionless"
+      },
+      "hit_count": 3,
+      "kind": "solver_adapter",
+      "last_used_cycle": 3,
+      "rolling_hits": 3,
+      "rolling_window_hits": [
+        1,
+        2,
+        3
+      ],
+      "signature": "7c98a8e15423f8c4e3ac78d8"
+    },
+    "819e630610678310e7ba3ee5": {
+      "capability_id": "seed:seed_stdlib_fraction_identity",
+      "digest": "79fc99003b7db755747c9f26",
+      "fingerprint": {
+        "axiom_set_hash": "bfcbd9603b5a47383a9c9055",
+        "logic_system": "quantifier-free exact arithmetic over Q",
+        "spec_hash": "79fc99003b7db755747c9f26",
+        "unit_signature": "dimensionless"
+      },
+      "hit_count": 3,
+      "kind": "solver_adapter",
+      "last_used_cycle": 3,
+      "rolling_hits": 3,
+      "rolling_window_hits": [
+        1,
+        2,
+        3
+      ],
+      "signature": "819e630610678310e7ba3ee5"
+    },
+    "ab9839cb439ff15550c6ac03": {
+      "capability_id": "seed:seed_pint_incompatible_dimension",
+      "digest": "81e8104996e5d5db0ec292f7",
+      "fingerprint": {
+        "axiom_set_hash": "1066bbb18b44490cb588e447",
+        "logic_system": "dimensional algebra (model-level units)",
+        "spec_hash": "81e8104996e5d5db0ec292f7",
+        "unit_signature": "pint_unavailable"
+      },
+      "hit_count": 3,
+      "kind": "solver_adapter",
+      "last_used_cycle": 3,
+      "rolling_hits": 3,
+      "rolling_window_hits": [
+        1,
+        2,
+        3
+      ],
+      "signature": "ab9839cb439ff15550c6ac03"
+    },
+    "c573bf83fed45272c01e8ad7": {
+      "capability_id": "seed:seed_pint_speed_time_distance",
+      "digest": "4a06fdad04cf4709df1dc8f2",
+      "fingerprint": {
+        "axiom_set_hash": "1066bbb18b44490cb588e447",
+        "logic_system": "dimensional algebra (model-level units)",
+        "spec_hash": "4a06fdad04cf4709df1dc8f2",
+        "unit_signature": "[length]|[length]"
+      },
+      "hit_count": 3,
+      "kind": "solver_adapter",
+      "last_used_cycle": 3,
+      "rolling_hits": 3,
+      "rolling_window_hits": [
+        1,
+        2,
+        3
+      ],
+      "signature": "c573bf83fed45272c01e8ad7"
+    },
+    "cde3119beb3a3600c3fe6875": {
+      "capability_id": "seed:seed_pint_value_mismatch",
+      "digest": "2fed4c59fc57bf809f347465",
+      "fingerprint": {
+        "axiom_set_hash": "1066bbb18b44490cb588e447",
+        "logic_system": "dimensional algebra (model-level units)",
+        "spec_hash": "2fed4c59fc57bf809f347465",
+        "unit_signature": "[length] * [time]|[length] / [time]"
+      },
+      "hit_count": 3,
+      "kind": "solver_adapter",
+      "last_used_cycle": 3,
+      "rolling_hits": 3,
+      "rolling_window_hits": [
+        1,
+        2,
+        3
+      ],
+      "signature": "cde3119beb3a3600c3fe6875"
+    },
+    "d4743628982c95c2532dcfe4": {
+      "capability_id": "seed:seed_z3_lia_witness",
+      "digest": "8977c135e7aa88c9f458d4fd",
+      "fingerprint": {
+        "axiom_set_hash": "1d10d879227051e0c2e2b47d",
+        "logic_system": "SMT-LIB2: first-order logic modulo theories",
+        "spec_hash": "8977c135e7aa88c9f458d4fd",
+        "unit_signature": "dimensionless"
+      },
+      "hit_count": 3,
+      "kind": "solver_adapter",
+      "last_used_cycle": 3,
+      "rolling_hits": 3,
+      "rolling_window_hits": [
+        1,
+        2,
+        3
+      ],
+      "signature": "d4743628982c95c2532dcfe4"
+    },
+    "d80f951a524dc37f055d0263": {
+      "capability_id": "seed:seed_egraph_expansion_mismatch",
+      "digest": "fd66f426435d29f100b2f307",
+      "fingerprint": {
+        "axiom_set_hash": "2eb452fa1dd3a170076c398c",
+        "logic_system": "equational logic with congruence closure",
+        "spec_hash": "fd66f426435d29f100b2f307",
+        "unit_signature": "dimensionless"
+      },
+      "hit_count": 3,
+      "kind": "solver_adapter",
+      "last_used_cycle": 3,
+      "rolling_hits": 3,
+      "rolling_window_hits": [
+        1,
+        2,
+        3
+      ],
+      "signature": "d80f951a524dc37f055d0263"
+    },
+    "da071abc45d07561aedbc5e1": {
+      "capability_id": "seed:seed_sympy_missing_cross_term",
+      "digest": "6a514a05fb385312a95a550f",
+      "fingerprint": {
+        "axiom_set_hash": "ca65c415c6aca96d98afeaae",
+        "logic_system": "exact symbolic algebra / term rewriting",
+        "spec_hash": "6a514a05fb385312a95a550f",
+        "unit_signature": "dimensionless"
+      },
+      "hit_count": 3,
+      "kind": "solver_adapter",
+      "last_used_cycle": 3,
+      "rolling_hits": 3,
+      "rolling_window_hits": [
+        1,
+        2,
+        3
+      ],
+      "signature": "da071abc45d07561aedbc5e1"
+    },
+    "f3f17702f4861bdaa00e683b": {
+      "capability_id": "seed:seed_sympy_binomial_expansion",
+      "digest": "c28a6536585b72dedc32f158",
+      "fingerprint": {
+        "axiom_set_hash": "ca65c415c6aca96d98afeaae",
+        "logic_system": "exact symbolic algebra / term rewriting",
+        "spec_hash": "c28a6536585b72dedc32f158",
+        "unit_signature": "dimensionless"
+      },
+      "hit_count": 3,
+      "kind": "solver_adapter",
+      "last_used_cycle": 3,
+      "rolling_hits": 3,
+      "rolling_window_hits": [
+        1,
+        2,
+        3
+      ],
+      "signature": "f3f17702f4861bdaa00e683b"
+    }
+  },
+  "version": 1
+}
