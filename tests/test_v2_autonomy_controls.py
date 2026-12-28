@@ -673,9 +673,10 @@ class TestOrganicSignalAndCeiling(unittest.TestCase):
                 }
             ],
         )
+        before_organic = int(summary2["by_origin"].get("organic", 0))
         summary3 = dh.Harvester(self.root, signal_window=10, unknown_ceiling=0.8).harvest()
         self.assertEqual(summary3["new_records"], 1)
-        self.assertEqual(summary3["by_origin"].get("organic"), 3)
+        self.assertEqual(summary3["by_origin"].get("organic"), before_organic + 1)
         self.assertGreater(summary3["organic_signal_samples"], 0)
 
     def test_ceiling_reasons_cover_all_boundaries(self) -> None:
