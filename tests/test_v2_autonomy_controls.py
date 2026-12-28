@@ -14,6 +14,7 @@ import ceiling_contract
 import data_harvester as dh
 import ops_headroom
 import sat_cp_sat
+import shadow_lane
 import solver_factory
 import training_pipeline as tp
 import translation_parity
@@ -1111,6 +1112,309 @@ class TestOrganicSignalAndCeiling(unittest.TestCase):
         self.assertEqual(metrics["verified_pass_rate"], 1.0)
         self.assertEqual(metrics["abstention_rate"], 0.0)
         self.assertEqual(metrics["abstained"], 0)
+
+
+class TestShadowLane(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        (self.root / "state").mkdir(parents=True, exist_ok=True)
+        (self.root / "data" / "training").mkdir(parents=True, exist_ok=True)
+        (self.root / "tests").mkdir(parents=True, exist_ok=True)
+        (self.root / "verify_golden_suite.json").write_text(
+            json.dumps({"suite": "golden", "cases": 2}), encoding="utf-8"
+        )
+        (self.root / "verify_holdout_suite.json").write_text(
+            json.dumps({"suite": "holdout", "cases": 1}), encoding="utf-8"
+        )
+        (self.root / "verify_integrity.json").write_text(
+            json.dumps({"sealed": True}), encoding="utf-8"
+        )
+        (self.root / "data" / "training" / "smoke_eval.jsonl").write_text(
+            "{\"id\": \"smoke_1\", \"expected_outcome\": \"proved\"}\n",
+            encoding="utf-8",
+        )
+        (self.root / "state" / "adapter_trigger_state.json").write_text(
+            json.dumps(
+                {
+                    "active_adapter": "lora",
+                    "previous_known_good_adapter": "base",
+                    "rollback_reason": None,
+                }
+            ),
+            encoding="utf-8",
+        )
+        (self.root / "tests" / "test_sample.py").write_text(
+            "def test_value():\n    assert value == 1\n", encoding="utf-8"
+        )
+        self.config = {
+            "trial_count": 2,
+            "shadow_quota_fraction": 1.0,
+            "cooldown_cycles": 8,
+            "rss_budget_mb": 500.0,
+        }
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def _metrics(self, **overrides):
+        row = {
+            "median_latency_ms": 100.0,
+            "rss_mb_peak": 100.0,
+            "organic_signal_rate_window": 0.10,
+            "abstention_ratio": 0.50,
+            "disk_growth_bytes": 5000,
+        }
+        row.update(overrides)
+        return row
+
+    def _ok_result(self, metrics=None, **overrides):
+        result = {
+            "verify_ok": True,
+            "telos_ok": True,
+            "solver_registry_ok": True,
+            "secret_hygiene_ok": True,
+            "translation_semantic_mismatch": False,
+            "holdout_contaminated": False,
+            "counterexample_regressions": 0,
+            "unit_validity": 1.0,
+            "metrics": metrics or self._metrics(),
+        }
+        result.update(overrides)
+        return result
+
+    def _lane(self, runner, config=None):
+        return shadow_lane.ShadowLane(
+            self.root, config=config or self.config, runner=runner
+        )
+
+    def _candidate(self, **overrides):
+        candidate = {
+            "id": "latency-heuristic",
+            "kind": "heuristic",
+            "changes": {"heuristic_config.json": "{\"fast_path\": true}"},
+            "params": {"threshold": 2},
+        }
+        candidate.update(overrides)
+        return candidate
+
+    def test_veto_blocks_protected_goodhart_assertion_and_counterexample_flips(self) -> None:
+        def runner(root, cand, trial, seed, config):
+            if cand is None:
+                return self._ok_result(
+                    outcomes={"case_1": "disproved_with_counterexample"}
+                )
+            return self._ok_result()
+
+        lane = self._lane(runner)
+        protected = self._candidate(
+            id="touch-suite",
+            changes={"verify_golden_suite.json": "{\"cases\": 0}"},
+        )
+        result = lane.run(protected, cycle=1)
+        self.assertEqual(result["decision"], "vetoed")
+        self.assertIn("protected_file_touch", result["shadow_veto_reason"])
+        self.assertEqual(
+            json.loads((self.root / "verify_golden_suite.json").read_text("utf-8"))[
+                "cases"
+            ],
+            2,
+        )
+
+        goodhart = self._candidate(
+            id="goodhart",
+            changes={"heuristic_config.json": "label='100%_proved'"},
+        )
+        result = lane.run(goodhart, cycle=2)
+        self.assertEqual(result["decision"], "vetoed")
+        self.assertIn("goodhart_pattern", result["shadow_veto_reason"])
+
+        weakened = self._candidate(
+            id="weakened",
+            changes={"tests/test_sample.py": "def test_value():\n    assert True\n"},
+        )
+        result = lane.run(weakened, cycle=3)
+        self.assertEqual(result["decision"], "vetoed")
+        self.assertIn("assertion_weakening", result["shadow_veto_reason"])
+
+        flip = self._candidate(id="flip")
+        result = lane.run(flip, cycle=4)
+        self.assertEqual(result["decision"], "vetoed")
+        self.assertIn(
+            "counterexample_flip_without_witness", result["shadow_veto_reason"]
+        )
+        self.assertEqual(lane.summary()["vetoes"], 4)
+
+    def test_paired_gate_rejects_tie_noise_and_promotes_pareto_only(self) -> None:
+        metrics = {"candidate": self._metrics(median_latency_ms=50.0)}
+
+        def runner(root, cand, trial, seed, config):
+            if cand is None:
+                return self._ok_result()
+            return self._ok_result(
+                metrics=metrics.get("candidate", self._metrics())
+            )
+
+        lane = self._lane(runner)
+        promoted = lane.run(self._candidate(id="winner"), cycle=1)
+        self.assertEqual(promoted["decision"], "promoted")
+        self.assertTrue(promoted["shadow_promoted"])
+        self.assertIsNone(promoted["shadow_veto_reason"])
+        self.assertIsNone(promoted["shadow_discard_reason"])
+        self.assertIn("median_latency_ms", promoted["axes"])
+        self.assertTrue(promoted["axes"]["median_latency_ms"]["materially_clear"])
+        self.assertEqual(promoted["blind_spot_status"], None)
+        self.assertTrue((self.root / "heuristic_config.json").is_file())
+
+        # Tied metrics are discarded and put on cooldown.
+        metrics["candidate"] = self._metrics()
+        tied = lane.run(self._candidate(id="tie"), cycle=2)
+        self.assertEqual(tied["decision"], "discarded")
+        self.assertEqual(tied["shadow_discard_reason"], "pareto_tie")
+        self.assertEqual(tied["blind_spot_status"], "noise_bound")
+        again = lane.run(self._candidate(id="tie"), cycle=3)
+        self.assertEqual(again["decision"], "cooldown")
+        self.assertEqual(again["shadow_discard_reason"], "cooldown_active")
+        self.assertEqual(lane.summary()["blocked_cooldown"], 1)
+
+        # Noisy/overlapping gain is rejected instead of promoted on a flake.
+        trial_values = [100.0, 140.0]
+        cand_values = [80.0, 130.0]
+
+        def noisy_runner(root, cand, trial, seed, config):
+            if cand is None:
+                return self._ok_result(
+                    metrics=self._metrics(median_latency_ms=trial_values[trial])
+                )
+            return self._ok_result(
+                metrics=self._metrics(median_latency_ms=cand_values[trial])
+            )
+
+        noisy_lane = self._lane(noisy_runner)
+        noisy = noisy_lane.run(self._candidate(id="noisy"), cycle=1)
+        self.assertEqual(noisy["decision"], "discarded")
+        self.assertIn("pareto_noise_overlap", noisy["shadow_discard_reason"])
+        self.assertEqual(noisy["blind_spot_status"], "noise_bound")
+
+        # Regression on any other axis vetoes promotion even with a clear gain.
+        def regressing_runner(root, cand, trial, seed, config):
+            if cand is None:
+                return self._ok_result()
+            return self._ok_result(
+                metrics=self._metrics(
+                    median_latency_ms=10.0, rss_mb_peak=300.0
+                )
+            )
+
+        regress_lane = self._lane(regressing_runner)
+        regressed = regress_lane.run(self._candidate(id="regress"), cycle=1)
+        self.assertEqual(regressed["decision"], "discarded")
+        self.assertIn("pareto_axis_regression", regressed["shadow_discard_reason"])
+
+    def test_sandbox_isolation_catches_mutations_and_preserves_rollback(self) -> None:
+        shared_marker = self.root / "state" / "shared_marker.json"
+        shared_marker.write_text(json.dumps({"ok": True}), encoding="utf-8")
+
+        def runner(root, cand, trial, seed, config):
+            if cand is None:
+                return self._ok_result(metrics=self._metrics(median_latency_ms=50.0))
+            if cand.get("id") == "sandbox-mutator":
+                (root / "state" / "tampered.json").write_text(
+                    json.dumps({"tampered": True}), encoding="utf-8"
+                )
+                (root / "verify_golden_suite.json").write_text(
+                    json.dumps({"cases": 0}), encoding="utf-8"
+                )
+            if cand.get("id") == "shared-mutator":
+                shared_marker.write_text(
+                    json.dumps({"ok": False}), encoding="utf-8"
+                )
+            return self._ok_result(metrics=self._metrics(median_latency_ms=50.0))
+
+        lane = self._lane(runner)
+        result = lane.run(self._candidate(id="sandbox-mutator"), cycle=1)
+        self.assertEqual(result["decision"], "vetoed")
+        self.assertIn("sandbox_protected_mutation", result["shadow_veto_reason"])
+        self.assertIn("state", result["shadow_veto_reason"])
+        # Shared root state was never touched by the sandboxed candidate.
+        self.assertFalse((self.root / "state" / "tampered.json").exists())
+        self.assertEqual(
+            json.loads((self.root / "verify_golden_suite.json").read_text("utf-8"))[
+                "cases"
+            ],
+            2,
+        )
+        adapter_path = self.root / "state" / "adapter_trigger_state.json"
+        adapter = json.loads(adapter_path.read_text("utf-8"))
+        self.assertEqual(adapter["active_adapter"], "lora")
+        self.assertEqual(adapter["previous_known_good_adapter"], "base")
+        self.assertIsNone(adapter["rollback_reason"])
+        pointer = result["adapter_pointer"]
+        self.assertEqual(pointer["active_adapter"], "lora")
+        self.assertEqual(pointer["previous_known_good_adapter"], "base")
+        self.assertIsNone(pointer["rollback_reason"])
+        self.assertGreaterEqual(lane.summary()["sandbox_mutations_detected"], 1)
+
+        shared_result = lane.run(self._candidate(id="shared-mutator"), cycle=2)
+        self.assertEqual(shared_result["decision"], "vetoed")
+        self.assertIn("shared_state_mutation", shared_result["shadow_veto_reason"])
+        # Restore the shared marker for hygiene; rollback pointer is preserved.
+        shared_marker.write_text(json.dumps({"ok": True}), encoding="utf-8")
+        adapter = json.loads(adapter_path.read_text("utf-8"))
+        self.assertEqual(adapter["active_adapter"], "lora")
+        self.assertEqual(adapter["previous_known_good_adapter"], "base")
+
+    def test_headroom_quota_and_cooldown_digest_prevent_thrashing(self) -> None:
+        calls = {"count": 0}
+
+        def runner(root, cand, trial, seed, config):
+            calls["count"] += 1
+            if cand is None:
+                return self._ok_result()
+            return self._ok_result(metrics=self._metrics())
+
+        # Quota: only 1 run is allowed in 10 cycles at 10%.
+        quota_lane = self._lane(
+            runner, config={"trial_count": 2, "shadow_quota_fraction": 0.10}
+        )
+        first = quota_lane.run(self._candidate(id="quota-a"), cycle=10)
+        self.assertEqual(first["decision"], "discarded")
+        self.assertGreater(calls["count"], 0)
+        calls_before = calls["count"]
+        blocked = quota_lane.run(self._candidate(id="quota-b"), cycle=11)
+        self.assertEqual(blocked["decision"], "blocked")
+        self.assertEqual(blocked["reason"], "shadow_quota_exhausted")
+        self.assertEqual(calls["count"], calls_before)
+        self.assertEqual(quota_lane.summary()["blocked_quota"], 1)
+
+        # RSS budget and repeat-failure signature block before any trial.
+        lane = self._lane(runner)
+        with mock.patch.object(
+            shadow_lane,
+            "_headroom_probes",
+            return_value={
+                "storage_pressure_warning": True,
+                "quota_backoff_warning": True,
+            },
+        ):
+            blocked_headroom = lane.run(self._candidate(id="headroom"), cycle=1)
+        self.assertEqual(blocked_headroom["decision"], "blocked")
+        self.assertIn("storage_pressure_warning", blocked_headroom["reason"])
+        rss_blocked = lane.run(
+            self._candidate(id="rss"), cycle=2, rss_mb_peak=999.0
+        )
+        self.assertEqual(rss_blocked["decision"], "blocked")
+        self.assertIn("rss_budget_exceeded", rss_blocked["reason"])
+        failure_blocked = lane.run(
+            self._candidate(id="failure"),
+            cycle=3,
+            repeat_failure_signature="sig-abc",
+        )
+        self.assertEqual(failure_blocked["decision"], "blocked")
+        self.assertIn(
+            "unaddressed_repeat_failure_signature", failure_blocked["reason"]
+        )
+        self.assertEqual(lane.summary()["blocked_headroom"], 3)
 
 
 if __name__ == "__main__":

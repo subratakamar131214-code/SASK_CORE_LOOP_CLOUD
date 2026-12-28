@@ -78,6 +78,17 @@ EXTENDED_KEYS = (
     "baked_adapter_pointer",
     "optional_solver_packages",
     "demand_triggered_installs",
+    "shadow_promotions",
+    "shadow_vetoes",
+    "shadow_discards",
+    "shadow_paired_trials",
+    "shadow_blocked_headroom",
+    "shadow_blocked_quota",
+    "shadow_blocked_cooldown",
+    "shadow_sandbox_mutations_detected",
+    "shadow_last_veto_reason",
+    "shadow_last_discard_reason",
+    "shadow_last_blind_spot_status",
 )
 
 
@@ -207,6 +218,12 @@ def collect_extended_telemetry(
         working = working_set.summary(root)
     except Exception:
         working = {}
+    try:
+        import shadow_lane
+
+        shadow = shadow_lane.summary(root)
+    except Exception:
+        shadow = {}
     escalation_pending = 0
     optional_missing = set(str(x) for x in (headroom.get("optional_missing") or []))
     if "python-sat" in optional_missing:
@@ -303,6 +320,19 @@ def collect_extended_telemetry(
         "demand_triggered_installs": dict(
             headroom.get("demand_triggered_installs") or {}
         ),
+        "shadow_promotions": int(shadow.get("promotions", 0) or 0),
+        "shadow_vetoes": int(shadow.get("vetoes", 0) or 0),
+        "shadow_discards": int(shadow.get("discards", 0) or 0),
+        "shadow_paired_trials": int(shadow.get("paired_trials", 0) or 0),
+        "shadow_blocked_headroom": int(shadow.get("blocked_headroom", 0) or 0),
+        "shadow_blocked_quota": int(shadow.get("blocked_quota", 0) or 0),
+        "shadow_blocked_cooldown": int(shadow.get("blocked_cooldown", 0) or 0),
+        "shadow_sandbox_mutations_detected": int(
+            shadow.get("sandbox_mutations_detected", 0) or 0
+        ),
+        "shadow_last_veto_reason": shadow.get("last_veto_reason"),
+        "shadow_last_discard_reason": shadow.get("last_discard_reason"),
+        "shadow_last_blind_spot_status": shadow.get("last_blind_spot_status"),
     }
 
 

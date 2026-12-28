@@ -273,6 +273,40 @@ metrics against `data/training/smoke_eval.jsonl`, and the regression contract
 result. The active adapter pointer only changes through the existing
 contract-gated promotion path.
 
+## 5.4 Falsifiable opportunistic shadow lane
+
+`shadow_lane.py` evaluates candidate patches, heuristics, or adapters without
+touching shared state first. It is bounded and counterexample-checked:
+
+- **Headroom gate:** runs only when `storage_pressure_warning=false`,
+  `quota_backoff_warning=false`, `rss_mb_peak` is below budget, no
+  `repeat_failure_signature` is unaddressed, and the rolling shadow quota
+  (`<=10%` of cycles) has budget, with a capped wall-clock timeout.
+- **Isolated sandbox:** each baseline and candidate trial runs in a fresh
+  temporary copy. Pre/post SHA-256 snapshots cover `state/`,
+  `data/training/smoke_eval.jsonl`, `verify_golden_suite.json`, and
+  `verify_holdout_suite.json` inside the sandbox and on the shared root.
+- **Hard vetoes:** protected-file touches (`verify.py`, `telos.py`,
+  `solver_registry.py`, secret hygiene, sealed suites, kernel manifest,
+  `state/`, `smoke_eval.jsonl`), assertion weakening, Goodhart patterns,
+  failed verify/telos/solver/secret checks, translation mismatch, holdout
+  contamination, counterexample flips without a verified witness, and a
+  `unit_validity` drop below floor.
+- **Paired Pareto gate:** runs `K >= 2` paired trials and compares medians and
+  interquartile ranges on `median_latency_ms`, `rss_mb_peak`,
+  `organic_signal_rate_window`, `abstention_ratio`, and
+  `disk_growth_bytes`. Promotion needs at least one materially clear,
+  non-overlapping gain and zero regression on every other axis. Ties, noise
+  overlap, missing witnesses, and vetoes discard the candidate.
+- **Burn and cooldown:** rejected candidates leave only a compact digest and
+  reason in `state/shadow_lane.json`; a cooldown digest prevents immediate
+  retries. Adapter rollback pointers are mirrored read-only from
+  `state/adapter_trigger_state.json`.
+- **Sweep rotation:** sweeps rotate across the latency/RSS stage, the
+  highest-abstention discovery family, and the latest refuted counterexample.
+  Any remaining `blind_spot_status` is one of `untested_regime`,
+  `noise_bound`, or `boundary_status`.
+
 ## 6. Public-safety invariants
 
 - `ip_quarantine/`, `artifacts/private_candidates/`, and `sask_v2/state/` are
