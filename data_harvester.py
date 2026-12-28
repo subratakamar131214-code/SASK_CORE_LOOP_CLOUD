@@ -155,7 +155,28 @@ def _is_holdout_path(path: Path) -> bool:
 
 
 def _payload_mentions_holdout(record: Mapping[str, Any]) -> bool:
-    text = json.dumps(record, sort_keys=True, default=str).lower()
+    """True only for actual holdout references, not policy filename lists.
+
+    Engineer provenance records a ``protected_patterns`` policy list that names
+    the read-only holdout files. That policy list is not holdout data; stripping
+    it before the text scan keeps live organic cycles harvestable while records
+    whose payload or source references holdout content are still skipped.
+    """
+    source = str(record.get("source") or record.get("source_record_type") or "").lower()
+    record_type = str(record.get("record_type") or "").lower()
+    if "holdout" in source or "holdout" in record_type:
+        return True
+    sanitized: Dict[str, Any] = dict(record)
+    provenance = sanitized.get("provenance")
+    if isinstance(provenance, Mapping):
+        prov_copy = dict(provenance)
+        boundary = prov_copy.get("diff_to_test_boundary")
+        if isinstance(boundary, Mapping):
+            boundary_copy = dict(boundary)
+            boundary_copy.pop("protected_patterns", None)
+            prov_copy["diff_to_test_boundary"] = boundary_copy
+        sanitized["provenance"] = prov_copy
+    text = json.dumps(sanitized, sort_keys=True, default=str).lower()
     return "verify_holdout_suite" in text or "holdout" in text
 
 

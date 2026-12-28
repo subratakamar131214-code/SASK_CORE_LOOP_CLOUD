@@ -653,6 +653,30 @@ class TestOrganicSignalAndCeiling(unittest.TestCase):
         summary2 = dh.Harvester(self.root, signal_window=10, unknown_ceiling=0.8).harvest()
         self.assertTrue(summary2["organic_signal_starvation_warning"])
         self.assertEqual(summary2["organic_signal_rate_window"], 0.0)
+        # A live engineer cycle whose policy list names the holdout file is
+        # organic synthesis data, not holdout content; it must be harvested.
+        _write_jsonl(
+            self.root / "data" / "traces" / "organic_engineer.jsonl",
+            [
+                {
+                    "record_type": "engineer_cycle",
+                    "dry_run": False,
+                    "metrics": {"engineer_succeeded": 2, "engineer_attempted": 2},
+                    "provenance": {
+                        "diff_to_test_boundary": {
+                            "protected_patterns": [
+                                "verify_holdout_suite.json",
+                                "verify_golden_suite.json",
+                            ]
+                        }
+                    },
+                }
+            ],
+        )
+        summary3 = dh.Harvester(self.root, signal_window=10, unknown_ceiling=0.8).harvest()
+        self.assertEqual(summary3["new_records"], 1)
+        self.assertEqual(summary3["by_origin"].get("organic"), 3)
+        self.assertGreater(summary3["organic_signal_samples"], 0)
 
     def test_ceiling_reasons_cover_all_boundaries(self) -> None:
         self.assertEqual(
