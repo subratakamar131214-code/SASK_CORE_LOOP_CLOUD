@@ -6,22 +6,22 @@
   },
   "adapter_type": "lora",
   "base_metrics": {
-    "abstention_rate": 0.25,
+    "abstention_rate": 0.0,
     "solver_contracts_ok": true,
-    "unit_validity": 0.5,
-    "verified_pass_rate": 0.75
+    "unit_validity": 1.0,
+    "verified_pass_rate": 1.0
   },
   "candidate_metrics": {
-    "abstention_rate": 0.25,
+    "abstention_rate": 0.0,
     "solver_contracts_ok": true,
-    "unit_validity": 0.5,
-    "verified_pass_rate": 0.75
+    "unit_validity": 1.0,
+    "verified_pass_rate": 1.0
   },
-  "created_at": "2026-12-28T12:58:35.849663+00:00",
-  "cycle": 5,
+  "created_at": "2026-12-28T14:57:47.146587+00:00",
+  "cycle": 0,
   "datasets": {
     "preference_pairs_built": 5,
-    "rlvr_exported": 247,
+    "rlvr_exported": 271,
     "sft_samples_built": 24,
     "smoke_eval_cases": 12
   },
@@ -35,10 +35,10 @@
   "offline_eval_only": true,
   "regression_contract": {
     "base_metrics": {
-      "abstention_rate": 0.25,
+      "abstention_rate": 0.0,
       "solver_contracts_ok": true,
-      "unit_validity": 0.5,
-      "verified_pass_rate": 0.75
+      "unit_validity": 1.0,
+      "verified_pass_rate": 1.0
     },
     "contract": {
       "max_abstention_rate": 0.5,
@@ -52,16 +52,14 @@
       "unit_validity_floor": 0.9
     },
     "metrics": {
-      "abstention_rate": 0.25,
+      "abstention_rate": 0.0,
       "solver_contracts_ok": true,
-      "unit_validity": 0.5,
-      "verified_pass_rate": 0.75
+      "unit_validity": 1.0,
+      "verified_pass_rate": 1.0
     },
-    "passed": false,
+    "passed": true,
     "smoke_eval_set": "data/training/smoke_eval.jsonl",
-    "violations": [
-      "unit_validity_below_floor"
-    ]
+    "violations": []
   },
   "schema_version": 1,
   "trained_weights": false,
