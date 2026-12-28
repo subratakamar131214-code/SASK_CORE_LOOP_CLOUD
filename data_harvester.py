@@ -40,6 +40,37 @@ DEFAULT_MAX_CONTEXT_RECORDS = 512
 DEFAULT_SIGNAL_WINDOW = 40
 DEFAULT_UNKNOWN_CEILING = 0.85
 SIGNAL_OUTCOMES = frozenset({"proved", "disproved_with_counterexample"})
+SIGNAL_ORIGINS = ("organic", "dry_run", "seed")
+
+
+def signal_origin(record: Mapping[str, Any]) -> str:
+    """Classify a record as organic, dry_run, or seeded.
+
+    Seeded capability tasks and dry-run relay/synthesis cycles are kept
+    separate from live organic synthesis/repair records so organic signal
+    rates are never inflated by seeded or dry-run traffic.
+    """
+    record_type = str(
+        record.get("record_type") or record.get("source_record_type") or ""
+    ).strip().lower()
+    source = str(record.get("source") or "").strip().lower()
+    if (
+        record.get("seeded") is True
+        or record_type in ("signal_seed_task", "sat_cp_sat_task")
+        or source in ("seed_signal_tasks", "signal_seed", "sat_cp_sat", "seed")
+    ):
+        return "seed"
+    if record.get("dry_run") is True:
+        return "dry_run"
+    provenance = record.get("provenance")
+    if isinstance(provenance, Mapping):
+        reasoning = provenance.get("reasoning")
+        if isinstance(reasoning, Mapping) and reasoning.get("dry_run") is True:
+            return "dry_run"
+    explicit = str(record.get("signal_origin") or "").strip().lower()
+    if explicit in SIGNAL_ORIGINS:
+        return explicit
+    return "organic"
 PRIORITY_TASK_FAMILIES: Dict[str, List[str]] = {
     "stdlib_exact": ["rational_identity", "exact_fraction", "algebra_sample"],
     "z3-solver": ["smt_lia", "rational_identity", "smt_bv"],
@@ -193,6 +224,7 @@ def normalize_record(record: Mapping[str, Any]) -> Dict[str, Any]:
         outcome = solver_registry.outcome_from_status(outcome)
     normalized["outcome"] = outcome
     normalized.setdefault("source_record_type", record_type)
+    normalized.setdefault("signal_origin", signal_origin(record))
     return normalized
 
 
@@ -241,6 +273,8 @@ class Harvester:
                         "axiom_violations": 0,
                         "counterexamples": 0,
                         "by_outcome": {},
+                        "by_origin": {},
+                        "ceiling_reasons": {},
                     },
                 )
                 return payload
@@ -262,6 +296,8 @@ class Harvester:
                 "axiom_violations": 0,
                 "counterexamples": 0,
                 "by_outcome": {},
+                "by_origin": {},
+                "ceiling_reasons": {},
             },
         }
 
@@ -305,10 +341,28 @@ class Harvester:
         seen_set = set(seen)
         totals = dict(index["totals"])
         totals.setdefault("by_outcome", {})
+        totals.setdefault("by_origin", {})
+        totals.setdefault("ceiling_reasons", {})
         shards: List[Dict[str, Any]] = list(index.get("shards") or [])
         outcome_window: List[str] = [
             str(item) for item in (index.get("outcome_window") or []) if item is not None
         ]
+        origin_windows: Dict[str, List[str]] = {
+            "organic": [
+                str(item) for item in (index.get("organic_outcome_window") or [])
+            ],
+            "dry_run": [
+                str(item) for item in (index.get("dry_run_outcome_window") or [])
+            ],
+            "seed": [str(item) for item in (index.get("seed_outcome_window") or [])],
+        }
+        origin_counts: Dict[str, int] = {
+            str(k): int(v or 0) for k, v in (totals.get("by_origin") or {}).items()
+        }
+        ceiling_counts: Dict[str, int] = {
+            str(k): int(v or 0)
+            for k, v in (totals.get("ceiling_reasons") or {}).items()
+        }
         shard_name = f"shard-{len(shards) + 1:05d}.jsonl"
         shard_path = self.harvest_dir / shard_name
         pending_lines: List[str] = []
@@ -384,6 +438,18 @@ class Harvester:
                 outcome_window.append(str(outcome))
                 if len(outcome_window) > self.signal_window:
                     outcome_window = outcome_window[-self.signal_window :]
+                origin = str(normalized.get("signal_origin") or signal_origin(normalized))
+                if origin not in origin_windows:
+                    origin = "organic"
+                origin_windows[origin].append(str(outcome))
+                if len(origin_windows[origin]) > self.signal_window:
+                    origin_windows[origin] = origin_windows[origin][-self.signal_window :]
+                origin_counts[origin] = int(origin_counts.get(origin, 0)) + 1
+                totals["by_origin"] = origin_counts
+                reason = normalized.get("ceiling_reason")
+                if reason:
+                    ceiling_counts[str(reason)] = int(ceiling_counts.get(str(reason), 0)) + 1
+                    totals["ceiling_reasons"] = ceiling_counts
                 by_outcome = dict(totals.get("by_outcome") or {})
                 by_outcome[outcome] = int(by_outcome.get(outcome, 0)) + 1
                 totals["by_outcome"] = by_outcome
@@ -410,6 +476,21 @@ class Harvester:
             window=self.signal_window,
             unknown_ceiling=self.unknown_ceiling,
         )
+        organic_monitor = signal_monitor(
+            origin_windows["organic"],
+            window=self.signal_window,
+            unknown_ceiling=self.unknown_ceiling,
+        )
+        dry_run_monitor = signal_monitor(
+            origin_windows["dry_run"],
+            window=self.signal_window,
+            unknown_ceiling=self.unknown_ceiling,
+        )
+        seed_monitor = signal_monitor(
+            origin_windows["seed"],
+            window=self.signal_window,
+            unknown_ceiling=self.unknown_ceiling,
+        )
         index.update(
             {
                 "version": 1,
@@ -420,7 +501,15 @@ class Harvester:
                 "shards": shards[-200:],
                 "totals": totals,
                 "outcome_window": outcome_window[-self.signal_window :],
+                "organic_outcome_window": origin_windows["organic"][-self.signal_window :],
+                "dry_run_outcome_window": origin_windows["dry_run"][-self.signal_window :],
+                "seed_outcome_window": origin_windows["seed"][-self.signal_window :],
                 "signal_monitor": monitor,
+                "organic_signal_monitor": organic_monitor,
+                "dry_run_signal_monitor": dry_run_monitor,
+                "seed_signal_monitor": seed_monitor,
+                "signal_origin_counts": origin_counts,
+                "ceiling_reason_counts": ceiling_counts,
                 "last_run": {
                     "streams": [Path(p).as_posix() for p in paths],
                     "new_records": new_records,
@@ -444,7 +533,19 @@ class Harvester:
             "axiom_violations": int(totals.get("axiom_violations", 0)),
             "counterexamples": int(totals.get("counterexamples", 0)),
             "by_outcome": dict(totals.get("by_outcome") or {}),
+            "by_origin": dict(origin_counts),
+            "ceiling_reasons": dict(ceiling_counts),
             "signal_monitor": monitor,
+            "organic_signal_monitor": organic_monitor,
+            "dry_run_signal_monitor": dry_run_monitor,
+            "seed_signal_monitor": seed_monitor,
+            "organic_signal_samples": organic_monitor["signal_samples"],
+            "organic_signal_rate_window": organic_monitor["signal_rate"],
+            "organic_signal_starvation_warning": organic_monitor[
+                "signal_starvation_warning"
+            ],
+            "dry_run_signal_samples": dry_run_monitor["signal_samples"],
+            "seeded_signal_samples": seed_monitor["signal_samples"],
             "signal_starvation_warning": monitor["signal_starvation_warning"],
             "priority_task_families": list(monitor["priority_task_families"]),
             "dry_run": self.dry_run,

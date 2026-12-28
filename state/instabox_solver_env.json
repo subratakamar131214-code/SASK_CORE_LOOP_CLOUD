@@ -12,6 +12,23 @@
     "sympy": "1.14.0",
     "pint": "0.26.2"
   },
+  "optional_packages": {
+    "python-sat": "1.9.dev28",
+    "ortools": "9.15.6755"
+  },
+  "demand_triggered_installs": {
+    "python-sat": {
+      "installed": "1.9.dev28",
+      "at": "2026-12-28T12:10:00Z",
+      "reason": "requires_sat_cp_sat_over_z3 escalation counter reached 6"
+    },
+    "ortools": {
+      "installed": "9.15.6755",
+      "at": "2026-12-28T12:10:00Z",
+      "reason": "requires_sat_cp_sat_over_z3 escalation counter reached 6"
+    }
+  },
   "recovery_command": "python3 -m pip install --user --break-system-packages --no-cache-dir z3-solver==5.5.0.0 sympy==1.14.0 pint==0.26.2",
+  "optional_recovery_command": "python3 -m pip install --user --break-system-packages --no-cache-dir python-sat==1.9.dev28 ortools==9.15.6755",
   "recovery_note": "Run only when status is missing_package or version_drift; routine heartbeats never reinstall."
 }

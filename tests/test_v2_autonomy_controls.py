@@ -9,11 +9,14 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import ceiling_contract
 import data_harvester as dh
 import ops_headroom
+import sat_cp_sat
 import solver_factory
 import training_pipeline as tp
 import translation_parity
+import working_set
 
 
 def _write_jsonl(path: Path, rows):
@@ -418,6 +421,435 @@ class TestTranslationParityAndEscalation(unittest.TestCase):
             repo_root=self.root, synthesize=False, registry_snapshot=snap
         )
         self.assertEqual(result[solver_factory.ESCALATION_COUNTER_KEY], 0)
+
+
+class TestBakedWorkingSet(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.manager = working_set.WorkingSetManager(
+            self.root,
+            config={
+                "promotion_min_hits": 3,
+                "rolling_window_cycles": 10,
+                "idle_cycles": 2,
+                "ephemeral_ttl_cycles": 1,
+                "cooldown_cycles": 4,
+                "max_slots": 2,
+                "capacity_bytes": 20000,
+            },
+        )
+
+    def tearDown(self) -> None:
+        working_set._IN_PROCESS_REGISTRY.pop(
+            str(self.root.resolve()), None
+        )
+        self.tmp.cleanup()
+
+    def _capability(self, **overrides):
+        cap = {
+            "id": "cap-exact-fraction",
+            "kind": "solver_adapter",
+            "spec": {"backend": "stdlib_exact", "domain": "arithmetic"},
+            "payload": {"rule": "exact_fraction", "tag": "secret-ephemeral-payload-xyz"},
+            "logic_system": "exact arithmetic",
+            "axioms": ["classical_logic"],
+            "constraints": ["denominator_nonzero"],
+            "unit_signature": "dimensionless",
+        }
+        cap.update(overrides)
+        return cap
+
+    def test_ephemeral_materialization_and_post_use_destruction(self) -> None:
+        cap = self._capability()
+        result = self.manager.execute_ephemeral(
+            cap, cycle=1, executor=lambda _cap, _task: {"ok": True}
+        )
+        self.assertTrue(result["ok"])
+        self.assertTrue(result["ephemeral"])
+        self.assertTrue(result["destroyed"])
+        summary = self.manager.summary()
+        self.assertEqual(summary["ephemeral_created"], 1)
+        self.assertEqual(summary["ephemeral_destroyed"], 1)
+        self.assertEqual(summary["active_ephemeral_slots"], 0)
+        self.assertEqual(summary["baked_slots"], 0)
+        state_text = (self.root / "state" / "baked_working_set.json").read_text(
+            encoding="utf-8"
+        )
+        self.assertNotIn("secret-ephemeral-payload-xyz", state_text)
+        self.assertNotIn("ephemeral-1", state_text)
+        # An abandoned slot expires at its TTL instead of growing the scratch area.
+        self.manager._ensure_slot_capacity()
+        self.manager._ephemeral_slots["stale"] = {"created_cycle": 1}
+        self.manager._counter("ephemeral_created")
+        ticked = self.manager.tick(5)
+        self.assertGreaterEqual(ticked["ephemerals_expired"], 1)
+        self.assertEqual(self.manager.summary()["active_ephemeral_slots"], 0)
+
+    def test_n_hit_promotion_idle_eviction_and_digest_only_anti_thrash(self) -> None:
+        cap = self._capability()
+        first = self.manager.execute_ephemeral(cap, cycle=1)
+        second = self.manager.execute_ephemeral(cap, cycle=2)
+        self.assertFalse(first["promotion"]["promoted"])
+        self.assertFalse(second["promotion"]["promoted"])
+        third = self.manager.execute_ephemeral(cap, cycle=3)
+        self.assertTrue(third["promotion"]["promoted"])
+        summary = self.manager.summary()
+        self.assertEqual(summary["baked_slots"], 1)
+        self.assertEqual(summary["promotions"], 1)
+        self.assertGreater(summary["baked_bytes"], 0)
+        self.assertEqual(summary["ephemeral_created"], summary["ephemeral_destroyed"])
+        # Idle eviction drops the raw payload and keeps only a digest for cooldown.
+        ticked = self.manager.tick(10)
+        self.assertEqual(ticked["idle_evicted"], 1)
+        after = self.manager.summary()
+        self.assertEqual(after["baked_slots"], 0)
+        self.assertEqual(after["baked_bytes"], 0)
+        self.assertEqual(after["evictions"], 1)
+        self.assertEqual(after["cooldown_digest_count"], 1)
+        state_text = (self.root / "state" / "baked_working_set.json").read_text(
+            encoding="utf-8"
+        )
+        self.assertNotIn("secret-ephemeral-payload-xyz", state_text)
+        blocked = self.manager.execute_ephemeral(cap, cycle=11)
+        self.assertFalse(blocked["ok"])
+        self.assertEqual(blocked["reason"], "cooldown_active")
+        self.manager.tick(20)
+        revived = self.manager.execute_ephemeral(cap, cycle=20)
+        self.assertTrue(revived["ok"])
+
+    def test_semantic_drift_and_parity_mismatch_block_bake(self) -> None:
+        drifted = self._capability(
+            expected_fingerprint={"spec_hash": "different-spec-hash"}
+        )
+        for cycle in (1, 2, 3):
+            self.manager.execute_ephemeral(drifted, cycle=cycle)
+        summary = self.manager.summary()
+        self.assertEqual(summary["baked_slots"], 0)
+        self.assertEqual(summary["blocked_drift_promotions"], 1)
+        self.assertEqual(summary["quarantined_count"], 1)
+        self.assertIn("spec_drift", summary["quarantined_violations"])
+
+        mismatched = working_set.WorkingSetManager(
+            self.root,
+            config={"promotion_min_hits": 3, "rolling_window_cycles": 10},
+            parity_checker=lambda: {"translation_semantic_mismatch": True},
+        )
+        mismatched.reload_state()
+        cap = self._capability(id="cap-parity-mismatch", spec={"rule": "unit"})
+        for cycle in (1, 2, 3):
+            mismatched.execute_ephemeral(cap, cycle=cycle)
+        result = mismatched.summary()
+        self.assertEqual(result["baked_slots"], 0)
+        self.assertEqual(result["blocked_drift_promotions"], 2)
+        self.assertIn(
+            "translation_semantic_mismatch", result["quarantined_violations"]
+        )
+
+    def test_rollback_pointer_preserved_on_eviction_and_swap(self) -> None:
+        adapter_path = self.root / "state" / "adapter_trigger_state.json"
+        adapter_path.parent.mkdir(parents=True, exist_ok=True)
+        adapter_path.write_text(
+            json.dumps(
+                {
+                    "active_adapter": "lora",
+                    "previous_known_good_adapter": "base",
+                    "rollback_reason": None,
+                }
+            ),
+            encoding="utf-8",
+        )
+        cap = self._capability()
+        for cycle in (1, 2, 3):
+            self.manager.execute_ephemeral(cap, cycle=cycle)
+        self.manager.tick(10)
+        pointer = self.manager.summary()["adapter_pointer"]
+        self.assertEqual(pointer["active_adapter"], "lora")
+        self.assertEqual(pointer["previous_known_good_adapter"], "base")
+        self.assertIsNone(pointer["rollback_reason"])
+        self.assertEqual(
+            json.loads(adapter_path.read_text(encoding="utf-8"))["active_adapter"],
+            "lora",
+        )
+        pipeline = tp.TrainingPipeline(self.root)
+        rolled = pipeline.rollback_adapter("regression_contract_test")
+        self.assertEqual(rolled["state"]["active_adapter"], "base")
+        refreshed = self.manager.summary()["adapter_pointer"]
+        self.assertEqual(refreshed["active_adapter"], "base")
+        self.assertEqual(refreshed["rollback_reason"], "regression_contract_test")
+
+
+class TestOrganicSignalAndCeiling(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_organic_dry_run_and_seed_are_accounted_separately(self) -> None:
+        _write_jsonl(
+            self.root / "cycle_telemetry.jsonl",
+            [
+                {
+                    "record_type": "engineer_cycle",
+                    "dry_run": True,
+                    "success": True,
+                    "prompt": "dry-1",
+                },
+                {
+                    "record_type": "engineer_cycle",
+                    "dry_run": True,
+                    "success": True,
+                    "prompt": "dry-2",
+                },
+                {
+                    "record_type": "signal_seed_task",
+                    "seeded": True,
+                    "outcome": "proved",
+                    "prompt": "seed-1",
+                },
+                {
+                    "record_type": "verification_verdict",
+                    "passed": True,
+                    "prompt": "organic-1",
+                },
+                {
+                    "record_type": "verification_verdict",
+                    "passed": False,
+                    "counterexample": {"x": 1},
+                    "prompt": "organic-2",
+                },
+            ],
+        )
+        summary = dh.Harvester(self.root, signal_window=10).harvest()
+        self.assertEqual(summary["by_origin"].get("dry_run"), 2)
+        self.assertEqual(summary["by_origin"].get("seed"), 1)
+        self.assertEqual(summary["by_origin"].get("organic"), 2)
+        self.assertEqual(summary["organic_signal_samples"], 2)
+        self.assertEqual(summary["organic_signal_rate_window"], 1.0)
+        self.assertFalse(summary["organic_signal_starvation_warning"])
+        self.assertEqual(summary["dry_run_signal_samples"], 2)
+        self.assertEqual(summary["seeded_signal_samples"], 1)
+        # Overall monitor stays backward compatible and counts all origins.
+        self.assertEqual(summary["signal_monitor"]["sample_count"], 5)
+        index = json.loads(
+            (self.root / "data" / "harvested" / "index.json").read_text("utf-8")
+        )
+        self.assertIn("organic_signal_monitor", index)
+        self.assertIn("dry_run_signal_monitor", index)
+        # Organic only starvation must warn without blaming seeded/dry-run traffic.
+        _write_jsonl(
+            self.root / "data" / "traces" / "organic_unknown.jsonl",
+            [
+                {
+                    "record_type": "cycle",
+                    "success": False,
+                    "prompt": f"org-unknown-{i}",
+                }
+                for i in range(12)
+            ],
+        )
+        summary2 = dh.Harvester(self.root, signal_window=10, unknown_ceiling=0.8).harvest()
+        self.assertTrue(summary2["organic_signal_starvation_warning"])
+        self.assertEqual(summary2["organic_signal_rate_window"], 0.0)
+
+    def test_ceiling_reasons_cover_all_boundaries(self) -> None:
+        self.assertEqual(
+            ceiling_contract.classify_ceiling(
+                {"outcome": "out_of_fragment", "unavailable": True}
+            ),
+            "missing_backend",
+        )
+        self.assertEqual(
+            ceiling_contract.classify_ceiling({"outcome": "timeout"}),
+            "compute_budget",
+        )
+        self.assertEqual(
+            ceiling_contract.classify_ceiling({"outcome": "proved", "memory_exceeded": True}),
+            "memory_cap",
+        )
+        self.assertEqual(
+            ceiling_contract.classify_ceiling({"outcome": "unknown_undecidable"}),
+            "boundary_status",
+        )
+        self.assertEqual(
+            ceiling_contract.classify_ceiling({"outcome": "proved"}, backend="pint"),
+            "physical_validation_required",
+        )
+        self.assertIsNone(
+            ceiling_contract.classify_ceiling({"outcome": "proved"}, backend="z3-solver")
+        )
+        result = ceiling_contract.apply_ceiling(
+            {"outcome": "proved"}, backend="pint"
+        )
+        self.assertTrue(result["physical_validation_required"])
+        self.assertEqual(result["ceiling_reason"], "physical_validation_required")
+        self.assertNotIn("100%_proved", json.dumps(result))
+
+    def test_sat_cp_sat_demand_triggered_run_and_gap_reconcile(self) -> None:
+        def fake_pysat(task):
+            clauses = task.get("clauses") or []
+            if [[1], [-1]] == clauses:
+                return {
+                    "outcome": "disproved_with_counterexample",
+                    "counterexample": {"unsat": True},
+                }
+            return {"outcome": "proved", "witness": {"model_true_vars": [1, 2]}}
+
+        def fake_cp_sat(task):
+            return (
+                {"outcome": "proved", "witness": {"claim": task.get("claim")}}
+                if str(task.get("id", "")).endswith(("entailed", "identity"))
+                else {"outcome": "disproved_with_counterexample", "counterexample": {"x": 5}}
+            )
+
+        subset = [
+            sat_cp_sat.TASKS[0],
+            sat_cp_sat.TASKS[1],
+            sat_cp_sat.TASKS[2],
+            sat_cp_sat.TASKS[3],
+        ]
+        summary = sat_cp_sat.run_tasks(
+            self.root,
+            tasks=subset,
+            evaluators={"python-sat": fake_pysat, "ortools": fake_cp_sat},
+            available={"python-sat": True, "ortools": True},
+            cycle=1,
+        )
+        self.assertEqual(summary["tasks_available"], 4)
+        self.assertEqual(summary["outcomes"].get("proved"), 2)
+        self.assertEqual(summary["outcomes"].get("disproved_with_counterexample"), 2)
+        self.assertFalse(summary["translation_semantic_mismatch"])
+        trace = self.root / "data" / "traces" / "sat_cp_sat.jsonl"
+        self.assertTrue(trace.is_file())
+        rows = [json.loads(line) for line in trace.read_text("utf-8").splitlines()]
+        self.assertTrue(all(row["signal_origin"] == "seed" for row in rows))
+        self.assertEqual(summary["harvest"]["by_origin"].get("seed"), 4)
+
+        gaps_path = self.root / "state" / "solver_gaps.json"
+        gaps_path.parent.mkdir(parents=True, exist_ok=True)
+        gaps_path.write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "gaps": [
+                        {
+                            "key": "boolean|cnf_sat",
+                            "domain": "boolean",
+                            "variant": "cnf_sat",
+                            "backend": "python-sat",
+                            "reason": "optional_package_missing:python-sat",
+                            "deferred": True,
+                        },
+                        {
+                            "key": "constraint|cp_sat",
+                            "domain": "constraint",
+                            "variant": "cp_sat",
+                            "backend": "ortools",
+                            "reason": "optional_package_missing:ortools",
+                            "deferred": True,
+                        },
+                    ],
+                    "escalation_counters": {solver_factory.ESCALATION_COUNTER_KEY: 6},
+                }
+            ),
+            encoding="utf-8",
+        )
+        snap = {
+            "backends": [
+                {"name": "python-sat", "available": True},
+                {"name": "ortools", "available": True},
+            ]
+        }
+        reconciled = solver_factory.reconcile_gaps(
+            self.root, registry_snapshot=snap
+        )
+        self.assertEqual(reconciled["pending_deferred_gaps"], 0)
+        self.assertTrue(reconciled["resolved"])
+        saved = json.loads(gaps_path.read_text("utf-8"))
+        for gap in saved["gaps"]:
+            self.assertTrue(gap["resolved"])
+            self.assertEqual(gap["resolved_reason"], "demand_triggered_optional_install")
+            self.assertFalse(gap["deferred"])
+        self.assertEqual(
+            saved["escalation_counters"][solver_factory.ESCALATION_COUNTER_KEY], 6
+        )
+
+    def test_offline_adapter_eval_exports_manifest_and_respects_contract(self) -> None:
+        _write_jsonl(
+            self.root / "data" / "harvested" / "shard-00001.jsonl",
+            [
+                {
+                    "id": "seed_stdlib_fraction_identity",
+                    "prompt": "seed_stdlib_fraction_identity",
+                    "domain": "arithmetic",
+                    "variant": "exact_fraction",
+                    "outcome": "proved",
+                    "maturity_tier": "stable",
+                },
+                {
+                    "id": "seed_stdlib_fraction_mismatch",
+                    "prompt": "seed_stdlib_fraction_mismatch",
+                    "domain": "arithmetic",
+                    "variant": "exact_fraction",
+                    "outcome": "disproved_with_counterexample",
+                    "maturity_tier": "stable",
+                },
+            ],
+        )
+        _write_jsonl(
+            self.root / "data" / "training" / "smoke_eval.jsonl",
+            [
+                {
+                    "id": "seed_stdlib_fraction_identity",
+                    "domain": "arithmetic",
+                    "variant": "exact_fraction",
+                    "expected_outcome": "proved",
+                },
+                {
+                    "id": "seed_stdlib_fraction_mismatch",
+                    "domain": "arithmetic",
+                    "variant": "exact_fraction",
+                    "expected_outcome": "disproved_with_counterexample",
+                },
+            ],
+        )
+        config_dir = self.root / "config"
+        config_dir.mkdir(parents=True, exist_ok=True)
+        variants = json.loads(json.dumps(tp.DEFAULT_VARIANTS_CONFIG))
+        variants["adapter_trigger"]["threshold_samples"] = 1
+        (config_dir / "training_variants.json").write_text(
+            json.dumps(variants), encoding="utf-8"
+        )
+        pipeline = tp.TrainingPipeline(self.root)
+        pipeline.run(preferred_adapter="lora")
+        result = pipeline.offline_adapter_eval(
+            "lora",
+            cycle=7,
+            evaluator=lambda task: {
+                "outcome": (
+                    "proved"
+                    if task["id"] == "seed_stdlib_fraction_identity"
+                    else "disproved_with_counterexample"
+                )
+            },
+        )
+        self.assertTrue(result["ok"])
+        self.assertTrue(result["contract_passed"])
+        self.assertEqual(result["candidate_metrics"]["verified_pass_rate"], 1.0)
+        self.assertEqual(result["active_adapter"], "base")
+        manifest_path = self.root / result["manifest"]
+        self.assertTrue(manifest_path.is_file())
+        manifest = json.loads(manifest_path.read_text("utf-8"))
+        self.assertTrue(manifest["offline_eval_only"])
+        self.assertFalse(manifest["trained_weights"])
+        self.assertEqual(manifest["adapter_type"], "lora")
+        self.assertEqual(
+            manifest["adapter_pointer"]["active_adapter"], "base"
+        )
+        blocked = tp.TrainingPipeline(self.root)._load_state()
+        self.assertIn("offline_eval", blocked)
 
 
 if __name__ == "__main__":

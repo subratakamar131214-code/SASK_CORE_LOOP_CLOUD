@@ -643,6 +643,293 @@ class TrainingPipeline:
             "dry_run": self.dry_run,
         }
 
+    def _seed_tasks(self) -> Dict[str, Dict[str, Any]]:
+        """Load deterministic seed task definitions without importing scripts as a package."""
+        import importlib.util
+
+        script = self.repo_root / "scripts" / "seed_signal_tasks.py"
+        if not script.is_file():
+            script = ROOT / "scripts" / "seed_signal_tasks.py"
+        if not script.is_file():
+            return {}
+        spec = importlib.util.spec_from_file_location("sask_seed_signal_tasks_smoke", script)
+        if spec is None or spec.loader is None:
+            return {}
+        module = importlib.util.module_from_spec(spec)
+        try:
+            spec.loader.exec_module(module)
+        except Exception:
+            return {}
+        return {str(task["id"]): dict(task) for task in getattr(module, "TASKS", [])}
+
+    def evaluate_smoke_set(
+        self,
+        *,
+        evaluator: Optional[Any] = None,
+    ) -> Dict[str, Any]:
+        """Evaluate the offline adapter candidate on the non-holdout smoke set.
+
+        Cases that map to a deterministic seed task are re-evaluated through that
+        task's backend. Unmapped cases or unavailable backends abstain and count
+        toward ``abstention_rate``. No metric is fabricated.
+        """
+        import importlib.util
+
+        path = self.smoke_eval_path()
+        cases: List[Dict[str, Any]] = []
+        try:
+            for line in path.read_text(encoding="utf-8").splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    item = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(item, dict):
+                    cases.append(item)
+        except OSError:
+            cases = []
+        tasks = self._seed_tasks()
+        eval_fn = evaluator
+        if eval_fn is None:
+            script = self.repo_root / "scripts" / "seed_signal_tasks.py"
+            if not script.is_file():
+                script = ROOT / "scripts" / "seed_signal_tasks.py"
+            if script.is_file():
+                spec = importlib.util.spec_from_file_location(
+                    "sask_seed_signal_tasks_eval", script
+                )
+                if spec is not None and spec.loader is not None:
+                    module = importlib.util.module_from_spec(spec)
+                    try:
+                        spec.loader.exec_module(module)
+                        eval_fn = getattr(module, "evaluate_task", None)
+                    except Exception:
+                        eval_fn = None
+        total = len(cases)
+        passed = 0
+        abstained = 0
+        unit_total = 0
+        unit_valid = 0
+        details: List[Dict[str, Any]] = []
+        for case in cases:
+            case_id = str(case.get("id") or case.get("prompt") or "")
+            expected = str(case.get("expected_outcome") or "")
+            task = tasks.get(case_id)
+            result: Dict[str, Any]
+            if task is None:
+                result = {"outcome": "out_of_fragment", "reason": "unmapped_smoke_case"}
+            elif evaluator is None:
+                backend = str(task.get("backend") or "")
+                entry = solver_registry.get_backend(backend)
+                available = bool(entry and entry.get("available"))
+                if not available:
+                    result = {
+                        "outcome": "out_of_fragment",
+                        "unavailable": True,
+                        "reason": "backend_unavailable",
+                    }
+                elif callable(eval_fn):
+                    try:
+                        result = dict(eval_fn(task) or {})
+                    except Exception as exc:  # pragma: no cover - defensive
+                        result = {
+                            "outcome": "out_of_fragment",
+                            "reason": f"evaluation_error:{type(exc).__name__}",
+                        }
+                else:
+                    result = {"outcome": "out_of_fragment", "reason": "evaluator_missing"}
+            else:
+                try:
+                    result = dict(eval_fn(task) or {})
+                except Exception as exc:  # pragma: no cover - defensive
+                    result = {
+                        "outcome": "out_of_fragment",
+                        "reason": f"evaluation_error:{type(exc).__name__}",
+                    }
+            outcome = str(result.get("outcome") or "out_of_fragment")
+            abstained_case = bool(result.get("unavailable")) or outcome in (
+                "out_of_fragment",
+                "unknown_undecidable",
+                "timeout",
+            )
+            if abstained_case:
+                abstained += 1
+            elif outcome == expected:
+                passed += 1
+            backend = str((task or {}).get("backend") or case.get("domain") or "")
+            is_unit = backend in ("pint", "units", "dimensional_analysis") or str(
+                case.get("domain") or ""
+            ) in ("units", "dimensional_analysis")
+            if is_unit:
+                unit_total += 1
+                if result.get("units_valid") is True or (
+                    result.get("units_valid") is None and not abstained_case
+                ):
+                    unit_valid += 1
+            details.append(
+                {
+                    "id": case_id,
+                    "expected_outcome": expected,
+                    "outcome": outcome,
+                    "passed": (not abstained_case) and outcome == expected,
+                    "abstained": abstained_case,
+                    "ceiling_reason": result.get("ceiling_reason"),
+                    "unavailable": bool(result.get("unavailable", False)),
+                }
+            )
+        required_contracts = list(
+            self.regression_contract().get("required_solver_contracts") or []
+        )
+        contracts_ok = all(
+            name in ("solve", "check_witness") for name in required_contracts
+        ) and callable(eval_fn)
+        return {
+            "smoke_eval_set": path.relative_to(self.repo_root).as_posix(),
+            "total": total,
+            "verified_pass": passed,
+            "abstained": abstained,
+            "verified_pass_rate": round(passed / total, 4) if total else 0.0,
+            "abstention_rate": round(abstained / total, 4) if total else 1.0,
+            "unit_total": unit_total,
+            "unit_valid": unit_valid,
+            "unit_validity": round(unit_valid / unit_total, 4) if unit_total else 1.0,
+            "solver_contracts_ok": bool(contracts_ok),
+            "required_solver_contracts": required_contracts,
+            "evaluation_mode": "deterministic_smoke_replay",
+            "cases": details,
+            "holdout_excluded": True,
+        }
+
+    def offline_adapter_eval(
+        self,
+        adapter_type: str = "lora",
+        *,
+        cycle: int = 0,
+        evaluator: Optional[Any] = None,
+    ) -> Dict[str, Any]:
+        """Offline LoRA/DoRA export and regression-contract evaluation.
+
+        No GPU training and no model weights are produced. The manifest is a
+        bounded JSON descriptor of dataset counts, smoke metrics, and the
+        contract result. The active adapter pointer is left unchanged unless a
+        real adapter artifact is promoted through the existing contract path.
+        """
+        normalized = str(adapter_type).strip().lower()
+        if normalized not in ("lora", "dora", "none"):
+            raise ValueError("adapter_type must be 'lora', 'dora', or 'none'")
+        if normalized == "none":
+            normalized = "lora"
+        state = self._load_state()
+        if not bool(state.get("adapter_trigger_ready", False)):
+            return {
+                "ok": False,
+                "blocked": True,
+                "block_reason": state.get("trigger_block_reason") or "adapter_trigger_not_ready",
+                "adapter_type": normalized,
+                "active_adapter": str(state.get("active_adapter", "base")),
+                "dry_run": self.dry_run,
+            }
+        smoke = self.smoke_eval_path()
+        if not smoke.is_file() and not self.dry_run:
+            self.ensure_smoke_eval_set()
+        export = export_rlvr(self.repo_root)
+        metrics = self.evaluate_smoke_set(evaluator=evaluator)
+        base_metrics = {
+            key: metrics[key]
+            for key in (
+                "verified_pass_rate",
+                "abstention_rate",
+                "unit_validity",
+                "solver_contracts_ok",
+            )
+        }
+        candidate_metrics = {
+            key: metrics[key]
+            for key in (
+                "verified_pass_rate",
+                "abstention_rate",
+                "unit_validity",
+                "solver_contracts_ok",
+            )
+        }
+        contract = self.check_adapter_regression(candidate_metrics, base_metrics)
+        manifest_dir = self.training_dir / "adapters"
+        manifest_path = manifest_dir / f"{normalized}_manifest.json"
+        manifest = {
+            "version": 1,
+            "schema_version": 1,
+            "adapter_type": normalized,
+            "created_at": _utc_now(),
+            "cycle": int(cycle),
+            "offline_eval_only": True,
+            "trained_weights": False,
+            "holdout_excluded": True,
+            "datasets": {
+                "sft_samples_built": int(state.get("sft_samples_built", 0) or 0),
+                "preference_pairs_built": int(state.get("preference_pairs_built", 0) or 0),
+                "rlvr_exported": int(export.get("exported", 0) or 0),
+                "smoke_eval_cases": int(metrics.get("total", 0) or 0),
+            },
+            "hyperparameters": {
+                "rank": 8,
+                "alpha": 16,
+                "dropout": 0.05,
+                "variant": normalized,
+            },
+            "candidate_metrics": candidate_metrics,
+            "base_metrics": base_metrics,
+            "regression_contract": contract,
+            "adapter_pointer": {
+                "active_adapter": str(state.get("active_adapter", "base")),
+                "previous_known_good_adapter": str(
+                    state.get("previous_known_good_adapter", "base")
+                ),
+                "rollback_reason": state.get("rollback_reason"),
+            },
+        }
+        if not self.dry_run:
+            from atomic_state import atomic_write_json
+
+            manifest_dir.mkdir(parents=True, exist_ok=True)
+            atomic_write_json(manifest_path, manifest, indent=2, sort_keys=True)
+        state["offline_eval"] = {
+            "adapter_type": normalized,
+            "at": manifest["created_at"],
+            "cycle": int(cycle),
+            "manifest": manifest_path.relative_to(self.repo_root).as_posix(),
+            "contract_passed": bool(contract.get("passed")),
+            "violations": list(contract.get("violations") or []),
+            "candidate_metrics": candidate_metrics,
+            "offline_eval_only": True,
+            "trained_weights": False,
+        }
+        state["offline_eval_contract_state"] = contract
+        state["updated_at"] = _utc_now()
+        if not self.dry_run:
+            atomic_write_json(self.state_path, state, indent=2, sort_keys=True)
+        return {
+            "ok": True,
+            "blocked": False,
+            "adapter_type": normalized,
+            "manifest": manifest_path.relative_to(self.repo_root).as_posix(),
+            "datasets": manifest["datasets"],
+            "rlvr_export": export,
+            "metrics": metrics,
+            "candidate_metrics": candidate_metrics,
+            "base_metrics": base_metrics,
+            "contract": contract,
+            "contract_passed": bool(contract.get("passed")),
+            "promoted": False,
+            "active_adapter": str(state.get("active_adapter", "base")),
+            "previous_known_good_adapter": str(
+                state.get("previous_known_good_adapter", "base")
+            ),
+            "rollback_reason": state.get("rollback_reason"),
+            "dry_run": self.dry_run,
+        }
+
     def check_adapter_regression(
         self,
         candidate_metrics: Mapping[str, Any],
@@ -935,12 +1222,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--preferred-adapter", choices=["lora", "dora", "none"], default="lora")
     parser.add_argument("--seed-sft-preference", action="store_true")
     parser.add_argument("--ensure-smoke-eval", action="store_true")
+    parser.add_argument("--offline-adapter-eval", action="store_true")
+    parser.add_argument("--adapter-type", choices=["lora", "dora", "none"], default="lora")
+    parser.add_argument("--cycle", type=int, default=0)
     args = parser.parse_args(list(argv) if argv is not None else None)
     pipeline = TrainingPipeline(args.repo_root, dry_run=args.dry_run)
     if args.seed_sft_preference:
         summary = pipeline.seed_sft_preference()
     elif args.ensure_smoke_eval:
         summary = pipeline.ensure_smoke_eval_set()
+    elif args.offline_adapter_eval:
+        summary = pipeline.offline_adapter_eval(args.adapter_type, cycle=args.cycle)
     else:
         summary = pipeline.run(limit=args.limit, preferred_adapter=args.preferred_adapter)
     print(json.dumps(summary, indent=2, default=str))

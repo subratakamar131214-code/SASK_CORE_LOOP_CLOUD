@@ -570,6 +570,98 @@ def synthesize_for_gap(
     }
 
 
+def reconcile_gaps(
+    repo_root: Optional[Path | str] = None,
+    *,
+    dry_run: bool = False,
+    registry_snapshot: Optional[Mapping[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Mark optional-package gaps resolved after a demand-triggered install.
+
+    Existing gap entries are kept in place for audit history and tagged
+    ``resolved`` with ``resolved_reason``; no file is deleted and no counter is
+    silently zeroed. Returns the still-pending deferred gap count.
+    """
+    root = Path(repo_root) if repo_root is not None else ROOT
+    path = root / GAPS_RELATIVE
+    payload = _load_gaps(path)
+    snap = dict(registry_snapshot or solver_registry.snapshot())
+    by_name = {
+        str(entry.get("name")): entry
+        for entry in (snap.get("backends") or [])
+        if isinstance(entry, Mapping)
+    }
+    now = _utc_now()
+    changed = 0
+    resolved: List[str] = []
+    pending = 0
+    for gap in payload.get("gaps") or []:
+        if not isinstance(gap, dict):
+            continue
+        backend = str(gap.get("backend") or "")
+        entry = by_name.get(backend)
+        reason = str(gap.get("reason") or "")
+        optional = any(reason == f"optional_package_missing:{pkg}" for pkg in DEFERRED_PACKAGES)
+        if optional and entry is not None and entry.get("available"):
+            if not gap.get("resolved"):
+                gap["resolved"] = True
+                gap["resolved_at"] = now
+                gap["resolved_reason"] = "demand_triggered_optional_install"
+                changed += 1
+            gap["deferred"] = False
+            key = str(gap.get("key") or f"{gap.get('domain')}|{gap.get('variant')}")
+            if key not in resolved:
+                resolved.append(key)
+        elif optional and gap.get("deferred") and not gap.get("resolved"):
+            pending += 1
+    installs = dict(payload.get("demand_triggered_installs") or {})
+    try:
+        import importlib.metadata
+    except Exception:  # pragma: no cover - stdlib always present
+        importlib = None  # type: ignore[assignment]
+        importlib.metadata = None  # type: ignore[assignment]
+    for pkg in DEFERRED_PACKAGES:
+        backend_name = None
+        for name, hint in BACKEND_PACKAGE_HINTS.items():
+            if hint == pkg:
+                backend_name = name
+                break
+        entry = by_name.get(backend_name or "")
+        if entry is not None and entry.get("available"):
+            version = None
+            try:
+                version = importlib.metadata.version(pkg)
+            except Exception:
+                version = None
+            installs[pkg] = {
+                "installed": version,
+                "backend": backend_name,
+                "recorded_at": now,
+            }
+    counters = dict(payload.get("escalation_counters") or {})
+    resolved_flag = pending == 0 and bool(resolved)
+    payload["demand_triggered_installs"] = installs
+    payload["escalation_resolved"] = {
+        ESCALATION_COUNTER_KEY: {
+            "resolved": resolved_flag,
+            "pending_gaps": pending,
+            "resolved_gaps": resolved,
+            "recorded_at": now,
+        }
+    }
+    payload["updated_at"] = now
+    if not dry_run:
+        atomic_write_json(path, payload, indent=2, sort_keys=True)
+    return {
+        "changed": changed,
+        "resolved_gaps": resolved,
+        "pending_deferred_gaps": pending,
+        "resolved": resolved_flag,
+        "demand_triggered_installs": installs,
+        "escalation_counters": counters,
+    }
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="SASK solver gap factory")
     parser.add_argument("--repo-root", default=str(ROOT))

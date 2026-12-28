@@ -202,6 +202,60 @@ Signal seeding across active backends:
 python3 scripts/seed_signal_tasks.py
 ```
 
+## 5.3 Baked working set, ceilings, and organic signal accounting
+
+No external cold store is used. `working_set.py` keeps one bounded working set
+in `state/baked_working_set.json` plus an in-process registry. Capabilities are
+materialized as ephemeral scratch slots for one task/cycle, executed, and
+destroyed immediately after use; unpromoted payloads are never written to
+disk. Promotion is frequency-gated (`hit_count >= promotion_min_hits` inside a
+rolling cycle window), bounded by `capacity_bytes` and `max_slots`, and guarded
+by a semantic-preservation contract comparing `spec_hash`, `unit_signature`
+(pint when available), `axiom_set_hash`, `logic_system`, constraints, and
+`translation_parity.py`. Drifted or parity-mismatched candidates are
+quarantined and never baked. Idle or capacity eviction drops raw payloads and
+keeps only a small content-addressed digest for an anti-thrash cooldown. The
+adapter rollback pointer (`active_adapter`, `previous_known_good_adapter`,
+`rollback_reason`) is mirrored read-only from `state/adapter_trigger_state.json`
+and never mutated by working-set operations.
+
+`ceiling_contract.py` attaches an explicit `ceiling_reason`
+(`compute_budget`, `memory_cap`, `missing_backend`, `boundary_status`,
+`physical_validation_required`) whenever a task hits a boundary. Hardware,
+unit/physics, and unmodeled outputs keep `physical_validation_required: true`.
+No completion is fabricated and no human escalation is emitted.
+
+The harvester separates `signal_origin` into `organic`, `dry_run`, and `seed`
+records. `signal_monitor` remains the backward-compatible overall monitor;
+`organic_signal_monitor`, `dry_run_signal_monitor`, and `seed_signal_monitor`
+track each origin separately so seeded or dry-run relay cycles cannot inflate
+organic signal rates.
+
+Demand-triggered SAT / CP-SAT execution on InstaBox:
+
+```bash
+python3 scripts/run_sat_cp_sat.py --cycle 1
+```
+
+Optional `python-sat` / `ortools` pins live under `optional_packages` in
+`state/instabox_solver_env.json`. Missing optional packages stay honest
+(`missing_backend`) and do not fail the required solver drift status;
+installed versions are checked against their pins. `solver_factory.reconcile_gaps`
+marks fulfilled optional-package gaps `resolved` in place with an audit reason
+while preserving the historical escalation counter.
+
+Offline LoRA/DoRA readiness export and evaluation (no GPU training, no model
+weights):
+
+```bash
+python3 training_pipeline.py --offline-adapter-eval --adapter-type lora
+```
+
+The manifest under `data/training/adapters/` records dataset counts, smoke
+metrics against `data/training/smoke_eval.jsonl`, and the regression contract
+result. The active adapter pointer only changes through the existing
+contract-gated promotion path.
+
 ## 6. Public-safety invariants
 
 - `ip_quarantine/`, `artifacts/private_candidates/`, and `sask_v2/state/` are

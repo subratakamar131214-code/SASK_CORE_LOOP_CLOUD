@@ -60,6 +60,24 @@ EXTENDED_KEYS = (
     "instabox_auth_warning",
     "log_sizes",
     "requires_sat_cp_sat_over_z3",
+    "requires_sat_cp_sat_over_z3_pending",
+    "organic_signal_samples",
+    "organic_signal_rate_window",
+    "organic_signal_starvation_warning",
+    "dry_run_signal_samples",
+    "seeded_signal_samples",
+    "signal_origin_counts",
+    "ceiling_reason_counts",
+    "baked_working_set_slots",
+    "baked_working_set_bytes",
+    "baked_working_set_promotions",
+    "baked_working_set_evictions",
+    "baked_working_set_blocked_drift",
+    "ephemeral_created",
+    "ephemeral_destroyed",
+    "baked_adapter_pointer",
+    "optional_solver_packages",
+    "demand_triggered_installs",
 )
 
 
@@ -135,6 +153,42 @@ def collect_extended_telemetry(
             monitor = build_monitor(list(harvest_index.get("outcome_window") or []))
         except Exception:
             monitor = {}
+    organic_monitor = harvest_index.get("organic_signal_monitor")
+    if not isinstance(organic_monitor, dict):
+        try:
+            from data_harvester import signal_monitor as build_monitor
+
+            organic_monitor = build_monitor(
+                list(harvest_index.get("organic_outcome_window") or [])
+            )
+        except Exception:
+            organic_monitor = {}
+    dry_run_monitor = harvest_index.get("dry_run_signal_monitor")
+    if not isinstance(dry_run_monitor, dict):
+        try:
+            from data_harvester import signal_monitor as build_monitor
+
+            dry_run_monitor = build_monitor(
+                list(harvest_index.get("dry_run_outcome_window") or [])
+            )
+        except Exception:
+            dry_run_monitor = {}
+    seed_monitor = harvest_index.get("seed_signal_monitor")
+    if not isinstance(seed_monitor, dict):
+        try:
+            from data_harvester import signal_monitor as build_monitor
+
+            seed_monitor = build_monitor(
+                list(harvest_index.get("seed_outcome_window") or [])
+            )
+        except Exception:
+            seed_monitor = {}
+    origin_counts = harvest_index.get("signal_origin_counts")
+    if not isinstance(origin_counts, dict):
+        origin_counts = dict(harvest_totals.get("by_origin") or {})
+    ceiling_reason_counts = harvest_index.get("ceiling_reason_counts")
+    if not isinstance(ceiling_reason_counts, dict):
+        ceiling_reason_counts = dict(harvest_totals.get("ceiling_reasons") or {})
     try:
         import translation_parity
 
@@ -147,6 +201,18 @@ def collect_extended_telemetry(
         headroom = ops_headroom.headroom_summary(root)
     except Exception:
         headroom = {}
+    try:
+        import working_set
+
+        working = working_set.summary(root)
+    except Exception:
+        working = {}
+    escalation_pending = 0
+    optional_missing = set(str(x) for x in (headroom.get("optional_missing") or []))
+    if "python-sat" in optional_missing:
+        escalation_pending += 2
+    if "ortools" in optional_missing:
+        escalation_pending += 4
 
     return {
         "tools_used": tools_used,
@@ -201,6 +267,41 @@ def collect_extended_telemetry(
         "log_sizes": dict(headroom.get("log_sizes") or {}),
         "requires_sat_cp_sat_over_z3": int(
             escalation_counters.get("requires_sat_cp_sat_over_z3", 0) or 0
+        ),
+        "requires_sat_cp_sat_over_z3_pending": int(escalation_pending),
+        "organic_signal_samples": int(organic_monitor.get("signal_samples", 0) or 0),
+        "organic_signal_rate_window": float(organic_monitor.get("signal_rate", 0.0) or 0.0),
+        "organic_signal_starvation_warning": bool(
+            organic_monitor.get("signal_starvation_warning", False)
+        ),
+        "dry_run_signal_samples": int(dry_run_monitor.get("signal_samples", 0) or 0),
+        "seeded_signal_samples": int(seed_monitor.get("signal_samples", 0) or 0),
+        "signal_origin_counts": {str(k): int(v or 0) for k, v in origin_counts.items()},
+        "ceiling_reason_counts": {
+            str(k): int(v or 0) for k, v in ceiling_reason_counts.items()
+        },
+        "baked_working_set_slots": int(working.get("baked_slots", 0) or 0),
+        "baked_working_set_bytes": int(working.get("baked_bytes", 0) or 0),
+        "baked_working_set_promotions": int(working.get("promotions", 0) or 0),
+        "baked_working_set_evictions": int(working.get("evictions", 0) or 0),
+        "baked_working_set_blocked_drift": int(
+            working.get("blocked_drift_promotions", 0) or 0
+        ),
+        "ephemeral_created": int(working.get("ephemeral_created", 0) or 0),
+        "ephemeral_destroyed": int(working.get("ephemeral_destroyed", 0) or 0),
+        "baked_adapter_pointer": dict(
+            working.get("adapter_pointer")
+            or {
+                "active_adapter": str(trigger_state.get("active_adapter", "base") or "base"),
+                "previous_known_good_adapter": str(
+                    trigger_state.get("previous_known_good_adapter", "base") or "base"
+                ),
+                "rollback_reason": trigger_state.get("rollback_reason"),
+            }
+        ),
+        "optional_solver_packages": dict(headroom.get("optional_packages") or {}),
+        "demand_triggered_installs": dict(
+            headroom.get("demand_triggered_installs") or {}
         ),
     }
 

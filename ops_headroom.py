@@ -43,6 +43,10 @@ DEFAULT_MANIFEST: Dict[str, Any] = {
         "sympy": "1.14.0",
         "pint": "0.26.2",
     },
+    "optional_packages": {
+        "python-sat": "1.9.dev28",
+        "ortools": "9.15.6755",
+    },
     "recovery_command": (
         "python3 -m pip install --user --break-system-packages --no-cache-dir "
         "z3-solver==5.5.0.0 sympy==1.14.0 pint==0.26.2"
@@ -58,6 +62,8 @@ PACKAGE_IMPORT_NAMES: Dict[str, str] = {
     "z3-solver": "z3",
     "sympy": "sympy",
     "pint": "pint",
+    "python-sat": "pysat",
+    "ortools": "ortools",
 }
 
 STORAGE_PRESSURE_DISK_PCT = 90.0
@@ -100,6 +106,8 @@ def load_pin_manifest(
     merged.update(payload)
     if not isinstance(merged.get("packages"), dict):
         merged["packages"] = dict(DEFAULT_MANIFEST["packages"])
+    if not isinstance(merged.get("optional_packages"), dict):
+        merged["optional_packages"] = dict(DEFAULT_MANIFEST["optional_packages"])
     return merged
 
 
@@ -171,9 +179,40 @@ def check_solver_drift(
             missing.append(str(name))
         elif installed != pinned:
             drifted.append(str(name))
+    optional_pinned = (
+        pins.get("optional_packages")
+        if isinstance(pins.get("optional_packages"), dict)
+        else {}
+    )
+    optional_packages: Dict[str, Dict[str, Any]] = {}
+    optional_missing: List[str] = []
+    optional_drifted: List[str] = []
+    demand_triggered_installs: Dict[str, Dict[str, Any]] = {}
+    for name in sorted(optional_pinned):
+        pinned = str(optional_pinned[name])
+        installed = _installed_version(str(name))
+        import_ok = _import_ok(str(name))
+        present = installed is not None and import_ok
+        optional_packages[str(name)] = {
+            "pinned": pinned,
+            "installed": installed,
+            "import_ok": bool(import_ok),
+            "present": bool(present),
+            "match": present and installed == pinned,
+        }
+        if not present:
+            optional_missing.append(str(name))
+        elif installed != pinned:
+            optional_drifted.append(str(name))
+        if present:
+            demand_triggered_installs[str(name)] = {
+                "installed": installed,
+                "pinned": pinned,
+                "match": installed == pinned,
+            }
     if missing:
         status = "missing_package"
-    elif drifted:
+    elif drifted or optional_drifted:
         status = "version_drift"
     else:
         status = "ok"
@@ -187,6 +226,10 @@ def check_solver_drift(
         "packages": packages,
         "missing": missing,
         "drifted": drifted,
+        "optional_packages": optional_packages,
+        "optional_missing": optional_missing,
+        "optional_drifted": optional_drifted,
+        "demand_triggered_installs": demand_triggered_installs,
         "python": python_version,
         "python_pinned": python_pinned,
         "python_match": (not python_pinned) or python_version == python_pinned,
@@ -318,8 +361,16 @@ def headroom_summary(repo_root: Optional[Path | str] = None) -> Dict[str, Any]:
             "packages": drift["packages"],
             "missing": drift["missing"],
             "drifted": drift["drifted"],
+            "optional_packages": drift.get("optional_packages", {}),
+            "optional_missing": drift.get("optional_missing", []),
+            "optional_drifted": drift.get("optional_drifted", []),
+            "demand_triggered_installs": drift.get("demand_triggered_installs", {}),
             "user_site_paths": drift["user_site_paths"],
             "recovery_command": drift["recovery_command"],
         },
+        "optional_packages": drift.get("optional_packages", {}),
+        "optional_missing": drift.get("optional_missing", []),
+        "optional_drifted": drift.get("optional_drifted", []),
+        "demand_triggered_installs": drift.get("demand_triggered_installs", {}),
         **storage,
     }

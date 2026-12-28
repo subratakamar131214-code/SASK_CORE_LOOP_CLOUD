@@ -392,9 +392,41 @@ def build_candidates(priority_families: Sequence[str]) -> List[Dict[str, Any]]:
     return candidates
 
 
-def run_seed(repo_root: Path, *, max_tasks: int = 20) -> Dict[str, Any]:
+def _capability_for_task(task: Dict[str, Any], base: Dict[str, Any], *, promotable: bool) -> Dict[str, Any]:
+    spec_keys = ("backend", "domain", "variant", "kind", "family", "lhs", "rhs", "constraints", "claim")
+    spec = {key: task.get(key) for key in spec_keys if task.get(key) is not None}
+    constraints = task.get("constraints")
+    if constraints is None and task.get("lhs") is not None:
+        constraints = [str(task.get("lhs")), str(task.get("rhs"))]
+    if str(task.get("backend")) == "pint":
+        unit_signature = None
+    else:
+        unit_signature = "dimensionless"
+    return {
+        "id": f"seed:{task['id']}",
+        "kind": "solver_adapter",
+        "spec": spec,
+        "payload": spec,
+        "logic_system": base["logic_system"],
+        "axioms": list(base["axioms"]),
+        "constraints": constraints,
+        "unit_signature": unit_signature,
+        "lhs": task.get("lhs"),
+        "rhs": task.get("rhs"),
+        "promotable": bool(promotable),
+    }
+
+
+def run_seed(
+    repo_root: Path,
+    *,
+    max_tasks: int = 20,
+    cycle: Optional[int] = None,
+) -> Dict[str, Any]:
     from data_harvester import Harvester
     from telemetry_hooks import collect_extended_telemetry
+    import ceiling_contract
+    import working_set
 
     snapshot = solver_registry.snapshot()
     gap_state = json.loads((repo_root / "state" / "solver_gaps.json").read_text(encoding="utf-8")) if (repo_root / "state" / "solver_gaps.json").is_file() else {}
@@ -415,6 +447,10 @@ def run_seed(repo_root: Path, *, max_tasks: int = 20) -> Dict[str, Any]:
             },
         },
     )
+    ws = working_set.WorkingSetManager(repo_root)
+    if cycle is None:
+        cycle = int(ws.summary().get("last_cycle", 0) or 0) + 1
+    cycle = int(cycle)
     records: List[Dict[str, Any]] = []
     by_backend: Dict[str, int] = {}
     outcome_counts: Dict[str, int] = {}
@@ -450,7 +486,19 @@ def run_seed(repo_root: Path, *, max_tasks: int = 20) -> Dict[str, Any]:
                 unavailable_backends.append(backend)
         else:
             result = evaluate_task(task)
-        record = {**base, **result}
+        result = ceiling_contract.apply_ceiling(
+            result, backend_available=available, backend=backend
+        )
+        capability = _capability_for_task(
+            task, base, promotable=not bool(result.get("unavailable"))
+        )
+        ws.execute_ephemeral(
+            capability,
+            cycle,
+            executor=lambda _cap, _task, _result=dict(result): _result,
+            task=task,
+        )
+        record = {**base, **result, "signal_origin": "seed", "seeded": True}
         records.append(record)
         by_backend[backend] = by_backend.get(backend, 0) + 1
         outcome_counts[result["outcome"]] = outcome_counts.get(result["outcome"], 0) + 1
@@ -465,6 +513,8 @@ def run_seed(repo_root: Path, *, max_tasks: int = 20) -> Dict[str, Any]:
         + ("\n" if records else ""),
     )
     harvest = Harvester(repo_root).harvest(stream_paths=[trace])
+    ws.tick(cycle)
+    working_summary = ws.summary()
     parity = None
     try:
         import translation_parity
@@ -483,6 +533,9 @@ def run_seed(repo_root: Path, *, max_tasks: int = 20) -> Dict[str, Any]:
         "unavailable_backends": unavailable_backends,
         "active_backends": list(snapshot.get("available") or []),
         "priority_families_used": priority_families,
+        "cycle": cycle,
+        "working_set": working_summary,
+        "ceiling_reasons": ceiling_contract.ceiling_counts(records),
         "harvest": harvest,
         "translation_semantic_mismatch": bool(
             parity.get("translation_semantic_mismatch", False) if parity else False
@@ -495,8 +548,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="Seed verifiable tasks across solver backends")
     parser.add_argument("--repo-root", default=str(ROOT))
     parser.add_argument("--max-tasks", type=int, default=20)
+    parser.add_argument("--cycle", type=int, default=None)
     args = parser.parse_args(list(argv) if argv is not None else None)
-    summary = run_seed(Path(args.repo_root), max_tasks=args.max_tasks)
+    summary = run_seed(Path(args.repo_root), max_tasks=args.max_tasks, cycle=args.cycle)
     print(json.dumps(summary, indent=2, sort_keys=True, default=str))
     return 0
 
