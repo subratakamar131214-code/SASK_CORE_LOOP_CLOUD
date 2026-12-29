@@ -19,6 +19,8 @@ import ops_headroom
 import sat_cp_sat
 import shadow_lane
 import solver_factory
+import solver_registry
+from scripts import surgical_solver_upgrade as ssu
 import training_pipeline as tp
 import translation_parity
 import working_set
@@ -1814,6 +1816,353 @@ class TestMicroSolver(unittest.TestCase):
         refreshed = manager.summary()["adapter_pointer"]
         self.assertEqual(refreshed["active_adapter"], "base")
         self.assertEqual(refreshed["rollback_reason"], "micro_solver_regression_test")
+
+
+class TestUnifiedFacadeAndSurgicalUpgrade(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        (self.root / "state").mkdir(parents=True, exist_ok=True)
+
+    def tearDown(self) -> None:
+        working_set._IN_PROCESS_REGISTRY.pop(str(self.root.resolve()), None)
+        self.tmp.cleanup()
+
+    def test_heavy_slots_and_maximal_bounded_k_runtime_caps(self) -> None:
+        snap = solver_registry.snapshot()
+        self.assertTrue(snap["metadata_valid"], snap["metadata_problems"])
+        slots = {slot["slot"]: slot for slot in snap["heavy_solver_slots"]}
+        self.assertEqual(slots["coqc"]["canonical_backend"], "coq")
+        self.assertIn("rocq", slots["coqc"]["binaries"])
+        self.assertEqual(slots["lean"]["canonical_backend"], "lean4")
+        self.assertEqual(slots["isabelle"]["canonical_backend"], "isabelle")
+        for simulator in ("ngspice", "iverilog", "verilator"):
+            self.assertIn(simulator, slots)
+            self.assertTrue(slots[simulator]["allowlisted"])
+            self.assertFalse(slots[simulator]["ci_heavy_download_allowed"])
+        self.assertEqual(solver_registry.resolve_backend_alias("rocq"), "coq")
+        self.assertEqual(solver_registry.resolve_backend_alias("lean"), "lean4")
+
+        time_capped = solver_factory.compute_bounded_dimensions(
+            {"requested_k": 10**9},
+            repo_root=self.root,
+            runtime_caps={"wall_clock_timeout_seconds": 0.25},
+            headroom={
+                "free_disk_mb": 15000,
+                "disk_usage_pct": 20,
+                "inode_usage_pct": 1,
+                "storage_pressure_warning": False,
+            },
+        )
+        self.assertEqual(time_capped["max_bounded_k"], 500)
+        self.assertEqual(time_capped["effective_k"], 500)
+        self.assertTrue(time_capped["capped"])
+        self.assertEqual(time_capped["ceiling_reason"], "compute_budget")
+        self.assertFalse(time_capped["literal_infinite_axes"])
+
+        rss_capped = solver_factory.compute_bounded_dimensions(
+            {"requested_k": 5000},
+            repo_root=self.root,
+            runtime_caps={"wall_clock_timeout_seconds": 5.0, "rss_mb_peak_cap": 64.1},
+            headroom={
+                "free_disk_mb": 15000,
+                "disk_usage_pct": 20,
+                "inode_usage_pct": 1,
+                "storage_pressure_warning": False,
+            },
+        )
+        self.assertEqual(rss_capped["binding_cap"], "rss")
+        self.assertLess(rss_capped["max_bounded_k"], 5000)
+        self.assertEqual(rss_capped["ceiling_reason"], "memory_cap")
+        self.assertEqual(rss_capped["effective_k"], rss_capped["max_bounded_k"])
+
+        pressure_capped = solver_factory.compute_bounded_dimensions(
+            {"requested_k": 10000},
+            repo_root=self.root,
+            headroom={
+                "free_disk_mb": 20,
+                "disk_usage_pct": 95,
+                "inode_usage_pct": 95,
+                "storage_pressure_warning": True,
+            },
+        )
+        self.assertEqual(pressure_capped["max_bounded_k"], 100)
+        self.assertEqual(pressure_capped["binding_cap"], "headroom")
+        self.assertFalse(pressure_capped["headroom"]["disk_headroom_ok"])
+        self.assertFalse(pressure_capped["headroom"]["inode_headroom_ok"])
+
+        routed = solver_factory.route_obligation(
+            {
+                "backend": "rocq",
+                "domain": "proof",
+                "variant": "dependent_type_theory",
+                "kind": "rational_identity",
+                "lhs": "1/3 + 1/6",
+                "rhs": "1/2",
+            },
+            repo_root=self.root,
+            cycle=1,
+            runtime_caps={"wall_clock_timeout_seconds": 1.0},
+        )
+        self.assertTrue(routed["ok"])
+        self.assertTrue(routed["verified"])
+        self.assertEqual(routed["outcome"], "proved")
+        self.assertEqual(routed["heavy_slot"]["slot"], "coqc")
+        self.assertIn("heavy_solver_slot_unavailable", routed["route"])
+        self.assertIn("micro_solver_fallback", routed["route"])
+        self.assertTrue(routed["micro_solver_fallback_used"])
+        self.assertTrue(routed["micro_solver_bounded"])
+        self.assertTrue(routed["constraint_retention_ok"])
+        self.assertEqual(routed["unit_signature"], "dimensionless")
+        self.assertIn("micro_solver_bounded", routed["assurance_tags"])
+        self.assertNotIn("kernel_proved", json.dumps(routed))
+        self.assertNotIn("100%_proved", json.dumps(routed))
+        self.assertLessEqual(routed["bounded_dimensions"]["effective_k"], 2000)
+
+    def test_facade_scoped_fields_and_spec_unit_ambiguity_vetoes(self) -> None:
+        active = solver_factory.route_obligation(
+            {
+                "backend": "stdlib_exact",
+                "domain": "arithmetic",
+                "variant": "exact_fraction",
+                "kind": "rational_identity",
+                "lhs": "1/3 + 1/6",
+                "rhs": "1/2",
+            },
+            repo_root=self.root,
+            cycle=1,
+        )
+        self.assertTrue(active["ok"])
+        self.assertEqual(active["route"], "active_backend")
+        self.assertIn("logic_system", active)
+        self.assertTrue(active["axioms"])
+        self.assertEqual(active["unit_signature"], "dimensionless")
+        self.assertTrue(active["constraint_retention_ok"])
+        self.assertFalse(active["spec_drift"])
+        self.assertFalse(active["translation_semantic_mismatch"])
+        self.assertEqual(active["counterexample_regressions"], 0)
+
+        def with_flag(flag: str, value: bool = True):
+            return {
+                "backend": "stdlib_exact",
+                "domain": "arithmetic",
+                "variant": "exact_fraction",
+                "kind": "rational_identity",
+                "lhs": "1/3 + 1/6",
+                "rhs": "1/2",
+                flag: value,
+            }
+
+        drift = solver_factory.route_obligation(with_flag("spec_drift"), repo_root=self.root, cycle=2)
+        self.assertFalse(drift["verified"])
+        self.assertEqual(drift["decision"], "vetoed")
+        self.assertIn("spec_drift", drift["veto_reasons"])
+
+        unit = solver_factory.route_obligation(with_flag("unit_mismatch"), repo_root=self.root, cycle=3)
+        self.assertEqual(unit["decision"], "vetoed")
+        self.assertIn("unit_mismatch", unit["veto_reasons"])
+
+        ambiguous = solver_factory.route_obligation(with_flag("ambiguous"), repo_root=self.root, cycle=4)
+        self.assertEqual(ambiguous["decision"], "vetoed")
+        self.assertIn("ambiguity", ambiguous["veto_reasons"])
+
+        parity = solver_factory.route_obligation(
+            with_flag("translation_semantic_mismatch"), repo_root=self.root, cycle=5
+        )
+        self.assertEqual(parity["decision"], "vetoed")
+        self.assertIn("translation_semantic_mismatch", parity["veto_reasons"])
+
+        ce_reg = solver_factory.route_obligation(
+            with_flag("counterexample_regressions", True), repo_root=self.root, cycle=6
+        )
+        self.assertEqual(ce_reg["decision"], "vetoed")
+        self.assertIn("counterexample_regression", ce_reg["veto_reasons"])
+
+        dropped = solver_factory.route_obligation(
+            {
+                "backend": "stdlib_exact",
+                "domain": "arithmetic",
+                "variant": "exact_fraction",
+                "kind": "rational_identity",
+                "lhs": "1/3 + 1/6",
+                "rhs": "1/2",
+                "constraints": ["1/3 + 1/6 == 1/2", "extra_constraint"],
+            },
+            repo_root=self.root,
+            cycle=7,
+            evaluators={
+                "stdlib_exact": lambda _ob: {
+                    "outcome": "proved",
+                    "constraints": ["1/3 + 1/6 == 1/2"],
+                }
+            },
+        )
+        self.assertEqual(dropped["decision"], "vetoed")
+        self.assertIn("dropped_constraints", dropped["veto_reasons"])
+        self.assertEqual(dropped["dropped_constraints"], ["extra_constraint"])
+
+    def test_surgical_self_and_solver_update_rollback(self) -> None:
+        script_rel = ssu.TARGET_FILES["self"]
+        target = self.root / script_rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(Path(script_rel).read_text(encoding="utf-8"), encoding="utf-8")
+        protected = self.root / "verify_golden_suite.json"
+        protected.write_text('{"frozen": true}', encoding="utf-8")
+        holdout = self.root / "verify_holdout_suite.json"
+        holdout.write_text('{"frozen": true}', encoding="utf-8")
+        original = target.read_text(encoding="utf-8")
+
+        bad = ssu.surgical_upgrade(
+            self.root,
+            target="self",
+            trigger={"kind": "spec_drift", "reason": "test"},
+            edit=lambda text: text + "\ndef broken(:\n",
+        )
+        self.assertFalse(bad["ok"])
+        self.assertTrue(bad["rolled_back"])
+        self.assertEqual(bad["reason"], "schema_rejected")
+        self.assertEqual(target.read_text(encoding="utf-8"), original)
+        self.assertEqual(protected.read_text(encoding="utf-8"), '{"frozen": true}')
+
+        marker = 'SELF_UPGRADE_MARKER: Dict[str, Any] = {"revision": 1, "last_trigger": None, "updated_at": None}'
+        replacement = 'SELF_UPGRADE_MARKER: Dict[str, Any] = {"revision": 2, "last_trigger": "spec_drift", "updated_at": "test"}'
+
+        def bump(text, _trigger):
+            self.assertIn(marker, text)
+            return text.replace(marker, replacement)
+
+        vetoed = ssu.surgical_upgrade(
+            self.root,
+            target="self",
+            trigger={"kind": "spec_drift", "reason": "test"},
+            edit=bump,
+            shadow_runner=lambda root, rel, commands: {
+                "ok": False,
+                "checks": {},
+                "vetoes": ["shadow_failed:telos"],
+            },
+        )
+        self.assertFalse(vetoed["ok"])
+        self.assertTrue(vetoed["rolled_back"])
+        self.assertEqual(vetoed["reason"], "shadow_veto")
+        self.assertEqual(target.read_text(encoding="utf-8"), original)
+
+        restored = ssu.surgical_upgrade(
+            self.root,
+            target="self",
+            trigger={"kind": "spec_drift", "reason": "test"},
+            edit=bump,
+            shadow_runner=lambda root, rel, commands: {"ok": True, "checks": {}, "vetoes": []},
+            post_apply_verifier=lambda root, key: {"ok": False, "vetoes": ["simulated_regression"]},
+        )
+        self.assertFalse(restored["ok"])
+        self.assertTrue(restored["rolled_back"])
+        self.assertEqual(restored["reason"], "post_apply_regression_rolled_back")
+        self.assertEqual(target.read_text(encoding="utf-8"), original)
+        state = json.loads((self.root / "state" / "surgical_upgrade.json").read_text("utf-8"))
+        self.assertEqual(state["history"][-1]["rollback_reason"], "post_apply_regression_rolled_back")
+
+        solver_rel = ssu.TARGET_FILES["solver_factory"]
+        solver_target = self.root / solver_rel
+        solver_target.write_text(Path(solver_rel).read_text(encoding="utf-8"), encoding="utf-8")
+        solver_original = solver_target.read_text(encoding="utf-8")
+        solver_veto = ssu.surgical_upgrade(
+            self.root,
+            target="solver_factory",
+            trigger={"kind": "unit_mismatch", "reason": "test"},
+            shadow_runner=lambda root, rel, commands: {
+                "ok": False,
+                "checks": {},
+                "vetoes": ["shadow_failed:counterexamples"],
+            },
+        )
+        self.assertFalse(solver_veto["ok"])
+        self.assertTrue(solver_veto["rolled_back"])
+        self.assertEqual(solver_target.read_text(encoding="utf-8"), solver_original)
+
+        solver_ok = ssu.surgical_upgrade(
+            self.root,
+            target="solver_factory",
+            trigger={"kind": "unit_mismatch", "reason": "test"},
+            shadow_runner=lambda root, rel, commands: {"ok": True, "checks": {}, "vetoes": []},
+            post_apply_verifier=lambda root, key: True,
+        )
+        self.assertTrue(solver_ok["ok"])
+        self.assertTrue(solver_ok["applied"])
+        updated = solver_target.read_text(encoding="utf-8")
+        self.assertIn("unit_mismatch", updated)
+        self.assertTrue(solver_ok["hash_changed"])
+        self.assertEqual(protected.read_text(encoding="utf-8"), '{"frozen": true}')
+        self.assertEqual(holdout.read_text(encoding="utf-8"), '{"frozen": true}')
+
+    def test_upgrade_requests_respect_allowlist_headroom_and_ci(self) -> None:
+        gaps = self.root / "state" / "solver_gaps.json"
+        gaps.write_text(
+            json.dumps({"version": 1, "gaps": [{"key": "keep|me", "detections": 2}]}),
+            encoding="utf-8",
+        )
+        healthy = {
+            "free_disk_mb": 1000,
+            "disk_usage_pct": 10,
+            "inode_usage_pct": 1,
+            "storage_pressure_warning": False,
+            "quota_backoff_warning": False,
+        }
+        allowed = ssu.request_upgrade(
+            self.root, backend="coqc", kind="demand", headroom=healthy, env={}
+        )
+        self.assertTrue(allowed["ok"])
+        self.assertTrue(allowed["recorded"])
+        payload = json.loads(gaps.read_text("utf-8"))
+        self.assertEqual(payload["gaps"][0]["key"], "keep|me")
+        self.assertEqual(payload["demand_requests"]["coqc|demand"]["count"], 1)
+        self.assertTrue(payload["demand_requests"]["coqc|demand"]["headroom_ok"])
+
+        again = ssu.request_upgrade(
+            self.root,
+            backend="coqc",
+            kind="opportunistic_improvement",
+            headroom=healthy,
+            env={},
+        )
+        self.assertTrue(again["ok"])
+        payload = json.loads(gaps.read_text("utf-8"))
+        self.assertIn("coqc|opportunistic_improvement", payload["opportunistic_improvement_requests"])
+        self.assertEqual(payload["demand_requests"]["coqc|demand"]["count"], 1)
+
+        before_text = gaps.read_text("utf-8")
+        denied_backend = ssu.request_upgrade(
+            self.root, backend="not_allowlisted", kind="demand", headroom=healthy, env={}
+        )
+        self.assertFalse(denied_backend["ok"])
+        self.assertIn("backend_not_allowlisted", denied_backend["rejection_reasons"])
+        self.assertEqual(gaps.read_text("utf-8"), before_text)
+
+        denied_headroom = ssu.request_upgrade(
+            self.root,
+            backend="coqc",
+            kind="demand",
+            headroom={**healthy, "storage_pressure_warning": True},
+            env={},
+        )
+        self.assertFalse(denied_headroom["ok"])
+        self.assertIn("storage_pressure_warning", denied_headroom["rejection_reasons"])
+        self.assertEqual(gaps.read_text("utf-8"), before_text)
+
+        denied_ci = ssu.request_upgrade(
+            self.root,
+            backend="coqc",
+            kind="demand",
+            headroom=healthy,
+            env={"GITHUB_ACTIONS": "true"},
+        )
+        self.assertFalse(denied_ci["ok"])
+        self.assertIn(
+            "heavy_provisioning_outside_github_ci_required", denied_ci["rejection_reasons"]
+        )
+        self.assertEqual(gaps.read_text("utf-8"), before_text)
+        state = json.loads((self.root / "state" / "surgical_upgrade.json").read_text("utf-8"))
+        self.assertGreaterEqual(len(state["rejected_requests"]), 3)
 
 
 if __name__ == "__main__":

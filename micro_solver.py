@@ -295,7 +295,21 @@ def obligation_constraints(obligation: Mapping[str, Any]) -> List[str]:
     return explicit
 
 
-def _normalize_finite_variables(obligation: Mapping[str, Any]) -> Optional[Dict[str, List[Any]]]:
+def _effective_max_assignments(obligation: Mapping[str, Any]) -> int:
+    raw = obligation.get("max_assignments")
+    try:
+        if raw is not None:
+            return max(1, int(raw))
+    except (TypeError, ValueError):
+        pass
+    return max(1, int(DEFAULT_LIMITS["max_assignments"]))
+
+
+def _normalize_finite_variables(
+    obligation: Mapping[str, Any],
+    *,
+    max_assignments: Optional[int] = None,
+) -> Optional[Dict[str, List[Any]]]:
     raw = obligation.get("variables")
     if raw is None:
         raw = obligation.get("domain")
@@ -359,19 +373,28 @@ def _normalize_finite_variables(obligation: Mapping[str, Any]) -> Optional[Dict[
     if not result:
         return None
     total = 1
+    limit = int(max_assignments) if max_assignments is not None else _effective_max_assignments(obligation)
     for values in result.values():
         total *= max(1, len(values))
-        if total > int(DEFAULT_LIMITS["max_assignments"]):
+        if total > limit:
             return None
     return result
 
 
-def _sanitized_payload(obligation: Mapping[str, Any], kind: str) -> Dict[str, Any]:
+def _sanitized_payload(
+    obligation: Mapping[str, Any],
+    kind: str,
+    *,
+    max_assignments: Optional[int] = None,
+) -> Dict[str, Any]:
     if kind == "finite_domain":
         payload: Dict[str, Any] = {
             "kind": kind,
             "constraints": [str(item) for item in (obligation.get("constraints") or [])],
-            "variables": _normalize_finite_variables(obligation) or {},
+            "variables": _normalize_finite_variables(
+                obligation, max_assignments=max_assignments
+            )
+            or {},
             "claim": obligation.get("claim"),
         }
         return payload
@@ -894,7 +917,7 @@ def _finite_expected(obligation: Mapping[str, Any]) -> Dict[str, Any]:
     total = 1
     for name in names:
         total *= max(1, len(variables[name]))
-    if total > int(DEFAULT_LIMITS["max_assignments"]):
+    if total > _effective_max_assignments(obligation):
         return {"outcome": "out_of_fragment", "reason": "domain_too_large"}
     import itertools
 
@@ -1412,7 +1435,7 @@ class MicroSolverManager:
         limits = dict(DEFAULT_LIMITS)
         if isinstance(self.config.get("limits"), Mapping):
             limits.update(dict(self.config["limits"]))
-        for key in ("timeout_seconds", "cpu_seconds", "memory_mb"):
+        for key in ("timeout_seconds", "cpu_seconds", "memory_mb", "max_assignments"):
             if key in self.config:
                 limits[key] = self.config[key]
         self.limits = limits
@@ -1533,6 +1556,8 @@ class MicroSolverManager:
         evaluators: Optional[Mapping[str, Any]] = None,
     ) -> Dict[str, Any]:
         obligation_data = dict(obligation or {})
+        if obligation_data.get("max_assignments") is None:
+            obligation_data["max_assignments"] = int(self.limits.get("max_assignments", DEFAULT_LIMITS["max_assignments"]))
         cycle = int(cycle)
         kind = supported_kind(obligation_data)
         gap = backend_gap(obligation_data)
@@ -1614,7 +1639,11 @@ class MicroSolverManager:
             self._save_state(result)
             return result
 
-        payload = _sanitized_payload(obligation_data, kind)
+        payload = _sanitized_payload(
+            obligation_data,
+            kind,
+            max_assignments=int(self.limits.get("max_assignments", DEFAULT_LIMITS["max_assignments"])),
+        )
         execution = run_in_sandbox(source, payload, limits=self.limits)
         if execution.get("ephemeral_created"):
             self._bump("ephemeral_created")

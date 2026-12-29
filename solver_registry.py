@@ -46,6 +46,87 @@ REQUIRED_METADATA: Tuple[str, ...] = (
     "outcome",
 )
 
+HEAVY_SLOT_ALIASES: Dict[str, str] = {
+    "coq": "coq",
+    "coqc": "coq",
+    "rocq": "coq",
+    "lean": "lean4",
+    "lean4": "lean4",
+    "isabelle": "isabelle",
+    "isabelle_hol": "isabelle",
+}
+SIMULATOR_ENV_FLAG = "ENABLE_SIMULATOR_SLOTS"
+ALLOWLISTED_SIMULATORS: Dict[str, Dict[str, Any]] = {
+    "ngspice": {
+        "domain": ["physics", "electronics"],
+        "variant": ["circuit_simulation"],
+        "language_or_solver": "ngspice",
+        "logic_system": "circuit simulation (model-level)",
+        "axioms": ["kirchhoff_laws", "device_models"],
+        "domain_assumptions": [
+            "allowlisted simulator slot",
+            "model-level only; physical validation still required",
+        ],
+        "trusted_base": "ngspice external simulator (unaudited binary)",
+        "maturity_tier": "research_preview",
+        "outcome": ["proved", "disproved_with_counterexample", "timeout", "out_of_fragment"],
+        "binaries": ["ngspice"],
+        "physical_validation_required": True,
+    },
+    "iverilog": {
+        "domain": ["digital_logic", "rtl"],
+        "variant": ["rtl_simulation"],
+        "language_or_solver": "Icarus Verilog",
+        "logic_system": "event-driven digital RTL simulation (model-level)",
+        "axioms": ["verilog_semantics"],
+        "domain_assumptions": [
+            "allowlisted simulator slot",
+            "model-level only; hardware validation still required",
+        ],
+        "trusted_base": "iverilog external simulator (unaudited binary)",
+        "maturity_tier": "research_preview",
+        "outcome": ["proved", "disproved_with_counterexample", "timeout", "out_of_fragment"],
+        "binaries": ["iverilog"],
+        "physical_validation_required": True,
+    },
+    "verilator": {
+        "domain": ["digital_logic", "rtl"],
+        "variant": ["rtl_simulation"],
+        "language_or_solver": "Verilator",
+        "logic_system": "compiled digital RTL simulation (model-level)",
+        "axioms": ["verilog_semantics"],
+        "domain_assumptions": [
+            "allowlisted simulator slot",
+            "model-level only; hardware validation still required",
+        ],
+        "trusted_base": "verilator external simulator (unaudited binary)",
+        "maturity_tier": "research_preview",
+        "outcome": ["proved", "disproved_with_counterexample", "timeout", "out_of_fragment"],
+        "binaries": ["verilator"],
+        "physical_validation_required": True,
+    },
+}
+HEAVY_PROVER_SPECS: Tuple[Dict[str, Any], ...] = (
+    {
+        "slot": "coqc",
+        "canonical_backend": "coq",
+        "aliases": ["coq", "coqc", "rocq"],
+        "binaries": ["coqc", "rocq"],
+    },
+    {
+        "slot": "lean",
+        "canonical_backend": "lean4",
+        "aliases": ["lean", "lean4"],
+        "binaries": ["lean"],
+    },
+    {
+        "slot": "isabelle",
+        "canonical_backend": "isabelle",
+        "aliases": ["isabelle", "isabelle_hol"],
+        "binaries": ["isabelle"],
+    },
+)
+
 _STATUS_TO_OUTCOME: Dict[str, str] = {
     "proved": "proved",
     "sat": "proved",
@@ -274,7 +355,7 @@ def _builtin_backends() -> List[Backend]:
             trusted_base="Coq kernel (external, version-dependent)",
             maturity_tier="research_preview",
             outcome=["proved", "timeout", "out_of_fragment"],
-            probe={"kind": "binary", "value": ["coqc"]},
+            probe={"kind": "binary", "value": ["coqc", "rocq"]},
         ),
         Backend(
             name="isabelle",
@@ -416,8 +497,85 @@ def registry_entries(*, include_custom: bool = True) -> List[Dict[str, Any]]:
     return entries
 
 
+def resolve_backend_alias(name: str) -> str:
+    """Resolve heavy-slot aliases to their canonical registry backend name."""
+    target = str(name or "").strip().lower()
+    if target in HEAVY_SLOT_ALIASES:
+        return HEAVY_SLOT_ALIASES[target]
+    if target in ALLOWLISTED_SIMULATORS:
+        return target
+    return target
+
+
+def heavy_solver_slots() -> List[Dict[str, Any]]:
+    """Return registered heavy-prover and allowlisted simulator slot metadata."""
+    slots: List[Dict[str, Any]] = []
+    for spec in HEAVY_PROVER_SPECS:
+        canonical = str(spec["canonical_backend"])
+        entry = get_backend(canonical) or {}
+        binaries = [str(b) for b in spec.get("binaries") or []]
+        slots.append(
+            {
+                "slot": str(spec["slot"]),
+                "canonical_backend": canonical,
+                "aliases": list(spec.get("aliases") or []),
+                "binaries": binaries,
+                "available": bool(entry.get("available")),
+                "allowlisted": True,
+                "provisioning_channel": "instabox_or_sidecar_only",
+                "ci_heavy_download_allowed": False,
+                "physical_validation_required": False,
+                "domain": list(entry.get("domain") or []),
+                "variant": list(entry.get("variant") or []),
+                "logic_system": entry.get("logic_system"),
+                "axioms": list(entry.get("axioms") or []),
+                "trusted_base": entry.get("trusted_base"),
+                "maturity_tier": entry.get("maturity_tier"),
+                "probe": dict(entry.get("probe") or {}),
+                "env_flag": entry.get("env_flag"),
+            }
+        )
+    sim_enabled = _flag(SIMULATOR_ENV_FLAG)
+    for name, meta in sorted(ALLOWLISTED_SIMULATORS.items()):
+        binaries = [str(b) for b in meta.get("binaries") or []]
+        available = bool(sim_enabled and _has_binary(*binaries))
+        slots.append(
+            {
+                "slot": name,
+                "canonical_backend": name,
+                "aliases": [name],
+                "binaries": binaries,
+                "available": available,
+                "allowlisted": True,
+                "provisioning_channel": "instabox_or_sidecar_only",
+                "ci_heavy_download_allowed": False,
+                "physical_validation_required": bool(meta.get("physical_validation_required", True)),
+                "domain": list(meta.get("domain") or []),
+                "variant": list(meta.get("variant") or []),
+                "logic_system": meta.get("logic_system"),
+                "axioms": list(meta.get("axioms") or []),
+                "trusted_base": meta.get("trusted_base"),
+                "maturity_tier": meta.get("maturity_tier"),
+                "probe": {"kind": "binary", "value": binaries},
+                "env_flag": SIMULATOR_ENV_FLAG,
+            }
+        )
+    return slots
+
+
+def heavy_slot_for_backend(name: str) -> Optional[Dict[str, Any]]:
+    """Return the registered heavy/simulator slot for a backend alias."""
+    raw = str(name or "").strip().lower()
+    canonical = resolve_backend_alias(raw)
+    for slot in heavy_solver_slots():
+        aliases = {str(a).lower() for a in (slot.get("aliases") or [])}
+        if raw in aliases or canonical == str(slot.get("canonical_backend")).lower():
+            return slot
+    return None
+
+
 def get_backend(name: str) -> Optional[Dict[str, Any]]:
-    target = str(name).strip().lower()
+    target = resolve_backend_alias(name)
     for entry in registry_entries():
         if str(entry.get("name", "")).strip().lower() == target:
             return entry
@@ -490,6 +648,9 @@ def snapshot() -> Dict[str, Any]:
         "backends": entries,
         "available": available_backends(),
         "gate_eligible_available": available_backends(gate_eligible_only=True),
+        "heavy_solver_slots": heavy_solver_slots(),
+        "heavy_slot_aliases": dict(HEAVY_SLOT_ALIASES),
+        "simulator_env_flag": SIMULATOR_ENV_FLAG,
         "metadata_valid": not problems,
         "metadata_problems": problems,
         "domain_variant_coverage": {
@@ -527,6 +688,28 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.check and not snap["metadata_valid"]:
         return 1
     return 0
+
+
+def route_obligation(obligation: Mapping[str, Any], **kwargs: Any) -> Dict[str, Any]:
+    """Backward-compatible facade wrapper around ``solver_factory.route_obligation``."""
+    import solver_factory
+
+    return solver_factory.route_obligation(obligation, **kwargs)
+
+
+def solve(obligation: Mapping[str, Any], **kwargs: Any) -> Dict[str, Any]:
+    """Single facade entry point for active, micro, and heavy-slot routing."""
+    return route_obligation(obligation, **kwargs)
+
+
+def compute_bounded_dimensions(
+    obligation: Optional[Mapping[str, Any]] = None,
+    **kwargs: Any,
+) -> Dict[str, Any]:
+    """Backward-compatible wrapper for runtime bounded dimension capacity."""
+    import solver_factory
+
+    return solver_factory.compute_bounded_dimensions(obligation, **kwargs)
 
 
 if __name__ == "__main__":

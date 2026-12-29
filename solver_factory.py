@@ -13,6 +13,7 @@ outputs.
 from __future__ import annotations
 
 import argparse
+import ast
 import hashlib
 import json
 import os
@@ -659,6 +660,657 @@ def reconcile_gaps(
         "resolved": resolved_flag,
         "demand_triggered_installs": installs,
         "escalation_counters": counters,
+    }
+
+
+FACADE_VERSION = 1
+ACTIVE_BACKENDS: Tuple[str, ...] = (
+    "stdlib_exact",
+    "z3-solver",
+    "sympy",
+    "egraph_engine",
+    "pint",
+    "python-sat",
+    "ortools",
+)
+DEFAULT_RUNTIME_CAPS: Dict[str, Any] = {
+    "wall_clock_timeout_seconds": 5.0,
+    "rss_mb_peak_cap": 400.0,
+    "solver_memory_mb": 128.0,
+    "max_bounded_k": 10000,
+    "min_free_disk_mb": 50.0,
+    "max_disk_usage_pct": 90.0,
+    "max_inode_usage_pct": 90.0,
+}
+ASSIGNMENTS_PER_SECOND = 2000
+BYTES_PER_ASSIGNMENT = 512
+BASELINE_RSS_MB = 64.0
+FORBIDDEN_FACADE_TAGS = frozenset(
+    {"100%_proved", "kernel_proved", "physically_proven_without_testing"}
+)
+SURGICAL_UPGRADE_RULES: Dict[str, Any] = {}
+
+
+def _runtime_caps(runtime_caps: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+    caps = dict(DEFAULT_RUNTIME_CAPS)
+    if isinstance(runtime_caps, Mapping):
+        for key, value in runtime_caps.items():
+            if value is not None:
+                caps[key] = value
+    return caps
+
+
+def compute_bounded_dimensions(
+    obligation: Optional[Mapping[str, Any]] = None,
+    *,
+    repo_root: Optional[Path | str] = None,
+    runtime_caps: Optional[Mapping[str, Any]] = None,
+    headroom: Optional[Mapping[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Compute the largest runtime dimension/axis capacity k allowed by caps.
+
+    The result is always a concrete bounded integer. Literal infinite axes are
+    never claimed; requested capacities above the runtime caps are reported as
+    capped with an explicit ceiling reason.
+    """
+    data = dict(obligation or {})
+    caps = _runtime_caps(runtime_caps)
+    root = Path(repo_root) if repo_root is not None else ROOT
+    head: Dict[str, Any] = {}
+    if isinstance(headroom, Mapping):
+        head = dict(headroom)
+    else:
+        try:
+            import ops_headroom
+
+            head = dict(ops_headroom.headroom_summary(root) or {})
+        except Exception:
+            head = {}
+    timeout = max(0.01, float(caps.get("wall_clock_timeout_seconds", 5.0)))
+    rss_cap = max(1.0, float(caps.get("rss_mb_peak_cap", 400.0)))
+    solver_mem = max(0.01, float(caps.get("solver_memory_mb", 128.0)))
+    hard_max = max(1, int(caps.get("max_bounded_k", 10000)))
+    min_free_disk = float(caps.get("min_free_disk_mb", 50.0))
+    max_disk_pct = float(caps.get("max_disk_usage_pct", 90.0))
+    max_inode_pct = float(caps.get("max_inode_usage_pct", 90.0))
+    free_disk_raw = head.get("free_disk_mb")
+    disk_pct_raw = head.get("disk_usage_pct")
+    inode_pct_raw = head.get("inode_usage_pct")
+    pressure = bool(head.get("storage_pressure_warning", False))
+    disk_ok = True
+    if free_disk_raw is not None:
+        try:
+            disk_ok = disk_ok and float(free_disk_raw) >= min_free_disk
+        except (TypeError, ValueError):
+            disk_ok = False
+    if disk_pct_raw is not None:
+        try:
+            disk_ok = disk_ok and float(disk_pct_raw) < max_disk_pct
+        except (TypeError, ValueError):
+            disk_ok = False
+    inode_ok = True
+    if inode_pct_raw is not None:
+        try:
+            inode_ok = inode_ok and float(inode_pct_raw) < max_inode_pct
+        except (TypeError, ValueError):
+            inode_ok = False
+    candidates: Dict[str, int] = {
+        "max_k_cap": hard_max,
+        "time": max(1, int(timeout * ASSIGNMENTS_PER_SECOND)),
+        "memory": max(1, int(solver_mem * 1024 * 1024 / BYTES_PER_ASSIGNMENT)),
+        "rss": max(0, int(max(0.0, rss_cap - BASELINE_RSS_MB) * 1024 * 1024 / BYTES_PER_ASSIGNMENT)),
+    }
+    if free_disk_raw is not None:
+        try:
+            candidates["disk"] = max(1, int(max(0.0, float(free_disk_raw)) * 1024 * 1024 * 0.05 / BYTES_PER_ASSIGNMENT))
+        except (TypeError, ValueError):
+            candidates["disk"] = 1
+    if inode_pct_raw is not None:
+        try:
+            candidates["inode"] = max(1, int(max(0.0, 100.0 - float(inode_pct_raw)) * 100.0))
+        except (TypeError, ValueError):
+            candidates["inode"] = 1
+    if pressure or not disk_ok or not inode_ok:
+        candidates["headroom"] = 100 if pressure else 1000
+    binding = min(candidates, key=lambda key: (candidates[key], key))
+    max_bounded_k = max(1, int(candidates[binding]))
+    requested_raw = data.get("requested_k")
+    if requested_raw is None:
+        requested_raw = data.get("dimension_capacity")
+    if requested_raw is None:
+        requested_raw = data.get("k")
+    if requested_raw is None:
+        requested_k = max_bounded_k
+    else:
+        try:
+            requested_k = max(1, int(requested_raw))
+        except (TypeError, ValueError):
+            requested_k = max_bounded_k
+    effective_k = min(requested_k, max_bounded_k)
+    capped = requested_k > max_bounded_k
+    if not capped:
+        ceiling_reason = None
+        boundary_status = "bounded_capacity"
+    else:
+        ceiling_reason = "memory_cap" if binding in ("memory", "rss") else "compute_budget"
+        boundary_status = "capacity_capped"
+    return {
+        "version": 1,
+        "requested_k": requested_k,
+        "max_bounded_k": max_bounded_k,
+        "effective_k": effective_k,
+        "binding_cap": binding,
+        "candidate_caps": candidates,
+        "runtime_caps": {
+            "wall_clock_timeout_seconds": timeout,
+            "rss_mb_peak_cap": rss_cap,
+            "solver_memory_mb": solver_mem,
+            "max_bounded_k": hard_max,
+        },
+        "headroom": {
+            "free_disk_mb": free_disk_raw,
+            "disk_usage_pct": disk_pct_raw,
+            "inode_usage_pct": inode_pct_raw,
+            "storage_pressure_warning": pressure,
+            "disk_headroom_ok": disk_ok,
+            "inode_headroom_ok": inode_ok,
+        },
+        "literal_infinite_axes": False,
+        "capped": capped,
+        "boundary_status": boundary_status,
+        "ceiling_reason": ceiling_reason,
+    }
+
+
+def _stdlib_fraction_eval(text: str) -> Any:
+    from fractions import Fraction
+
+    def visit(node: Any) -> Any:
+        if isinstance(node, ast.Expression):
+            return visit(node.body)
+        if isinstance(node, ast.Constant):
+            if isinstance(node.value, bool) or not isinstance(node.value, (int, float)):
+                raise ValueError("non-numeric constant")
+            return Fraction(str(node.value))
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
+            value = visit(node.operand)
+            return value if isinstance(node.op, ast.UAdd) else -value
+        if isinstance(node, ast.BinOp):
+            left, right = visit(node.left), visit(node.right)
+            if isinstance(node.op, ast.Add):
+                return left + right
+            if isinstance(node.op, ast.Sub):
+                return left - right
+            if isinstance(node.op, ast.Mult):
+                return left * right
+            if isinstance(node.op, ast.Div):
+                return left / right
+            if isinstance(node.op, ast.Pow):
+                return left ** right
+        raise ValueError(f"unsupported fraction expression node: {type(node).__name__}")
+
+    return visit(ast.parse(str(text), mode="eval"))
+
+
+def _evaluate_active_backend(
+    obligation: Mapping[str, Any],
+    backend: str,
+    *,
+    evaluators: Optional[Mapping[str, Any]] = None,
+) -> Dict[str, Any]:
+    if isinstance(evaluators, Mapping) and callable(evaluators.get(backend)):
+        try:
+            return dict(evaluators[backend](dict(obligation)) or {})
+        except Exception as exc:  # pragma: no cover - defensive
+            return {"outcome": "out_of_fragment", "reason": f"evaluator_error:{type(exc).__name__}"}
+    kind = str(obligation.get("kind") or "").strip().lower()
+    try:
+        if backend == "stdlib_exact":
+            if kind in ("linear", "linear_equation", "linear_q", "linear_rational") or (
+                "a" in obligation and "b" in obligation and "lhs" not in obligation
+            ):
+                from fractions import Fraction
+
+                a = Fraction(str(obligation.get("a", 0)))
+                b = Fraction(str(obligation.get("b", 0)))
+                if a == 0:
+                    if b == 0:
+                        return {"outcome": "unknown_undecidable", "reason": "identity_no_unique_witness"}
+                    return {"outcome": "disproved_with_counterexample", "counterexample": {"a": str(a), "b": str(b)}}
+                return {"outcome": "proved", "witness": {"x": str(-b / a)}}
+            left = _stdlib_fraction_eval(str(obligation.get("lhs", obligation.get("expr", ""))))
+            right = _stdlib_fraction_eval(str(obligation.get("rhs", "")))
+            if left == right:
+                return {"outcome": "proved", "witness": {"lhs": str(left), "rhs": str(right)}}
+            return {"outcome": "disproved_with_counterexample", "counterexample": {"lhs": str(left), "rhs": str(right)}}
+        if backend == "python-sat":
+            import sat_cp_sat
+
+            return dict(sat_cp_sat.evaluate_cnf(obligation) or {})
+        if backend == "ortools":
+            import sat_cp_sat
+
+            return dict(sat_cp_sat.evaluate_cp_sat(obligation) or {})
+        import scripts.seed_signal_tasks as seed_tasks
+
+        task = dict(obligation)
+        task.setdefault("backend", backend)
+        task.setdefault("kind", kind)
+        return dict(seed_tasks.evaluate_task(task) or {})
+    except ImportError as exc:
+        return {
+            "outcome": "out_of_fragment",
+            "unavailable": True,
+            "reason": f"optional_import_missing:{getattr(exc, 'name', 'unknown')}",
+        }
+    except Exception as exc:
+        return {"outcome": "out_of_fragment", "reason": f"evaluation_error:{type(exc).__name__}"}
+
+
+def route_obligation(
+    obligation: Mapping[str, Any],
+    *,
+    repo_root: Optional[Path | str] = None,
+    cycle: int = 1,
+    runtime_caps: Optional[Mapping[str, Any]] = None,
+    headroom: Optional[Mapping[str, Any]] = None,
+    micro_config: Optional[Mapping[str, Any]] = None,
+    evaluators: Optional[Mapping[str, Any]] = None,
+    parity_checker: Optional[Any] = None,
+    allow_micro_fallback: bool = True,
+) -> Dict[str, Any]:
+    """Single bounded facade for active, micro, and heavy-slot routing."""
+    root = Path(repo_root) if repo_root is not None else ROOT
+    data = dict(obligation or {})
+    raw_backend = str(
+        data.get("backend")
+        or data.get("declared_backend")
+        or data.get("missing_backend")
+        or ""
+    ).strip().lower()
+    if raw_backend in ("true", "yes", "1"):
+        raw_backend = ""
+    backend = solver_registry.resolve_backend_alias(raw_backend) if raw_backend else ""
+    slot = solver_registry.heavy_slot_for_backend(raw_backend) if raw_backend else None
+    entry = solver_registry.get_backend(backend) if backend else None
+    if slot is not None and entry is not None:
+        available = bool(entry.get("available"))
+    elif slot is not None:
+        available = bool(slot.get("available"))
+    else:
+        available = bool(entry and entry.get("available"))
+    bounded = compute_bounded_dimensions(
+        data, repo_root=root, runtime_caps=runtime_caps, headroom=headroom
+    )
+    result: Dict[str, Any] = {
+        "facade_version": FACADE_VERSION,
+        "ok": False,
+        "verified": False,
+        "decision": "blocked",
+        "outcome": "out_of_fragment",
+        "requested_backend": raw_backend or None,
+        "backend": backend or None,
+        "route": "unclassified",
+        "heavy_slot": dict(slot) if slot is not None else None,
+        "heavy_slot_available": bool(slot.get("available")) if slot else None,
+        "micro_solver_fallback_used": False,
+        "micro_solver_bounded": False,
+        "assurance_tags": [],
+        "bounded_dimensions": bounded,
+        "physical_validation_required": bool(data.get("physical_validation_required", False)),
+        "spec_drift": False,
+        "translation_semantic_mismatch": False,
+        "constraint_retention_ok": True,
+        "dropped_constraints": [],
+        "constraints": data.get("constraints"),
+        "counterexample_regressions": int(data.get("counterexample_regressions", 0) or 0),
+        "ceiling_reason": None,
+        "boundary_status": bounded.get("boundary_status", "bounded_capacity"),
+    }
+    if entry is not None:
+        result["logic_system"] = entry.get("logic_system")
+        result["axioms"] = list(entry.get("axioms") or [])
+    elif slot is not None:
+        result["logic_system"] = slot.get("logic_system")
+        result["axioms"] = list(slot.get("axioms") or [])
+    else:
+        result["logic_system"] = data.get("logic_system") or "bounded exact arithmetic"
+        result["axioms"] = list(data.get("axioms") or ["classical_logic"])
+
+    route_candidates: List[str] = []
+    active_or_missing = False
+    if slot is not None:
+        route_candidates.append("heavy_solver_slot")
+        if available:
+            result.update(
+                route="heavy_solver_slot",
+                reason="heavy_slot_available_requires_adapter",
+                boundary_status="external_slot_handoff",
+                unavailable=False,
+            )
+            active_or_missing = True
+        else:
+            binaries = list(slot.get("binaries") or [slot.get("slot")])
+            reason = f"external_toolchain_missing:{binaries[0] if binaries else slot.get('slot')}"
+            result.update(
+                route="heavy_solver_slot_unavailable",
+                outcome="out_of_fragment",
+                unavailable=True,
+                reason=reason,
+                boundary_status="missing_backend",
+                ceiling_reason="missing_backend",
+            )
+            active_or_missing = True
+    elif backend and entry is not None and available:
+        route_candidates.append("active_backend" if backend in ACTIVE_BACKENDS else "registered_backend")
+        evaluated = _evaluate_active_backend(data, backend, evaluators=evaluators)
+        result.update(evaluated)
+        result["route"] = "active_backend" if backend in ACTIVE_BACKENDS else "registered_backend"
+        if result.get("unavailable"):
+            result["boundary_status"] = "missing_backend"
+            result["ceiling_reason"] = "missing_backend"
+        elif str(result.get("outcome")) in ("proved", "disproved_with_counterexample"):
+            result.update(ok=True, verified=True, decision="accepted", boundary_status="bounded_verified")
+        active_or_missing = True
+    else:
+        diagnostic = classify_gap(
+            str(data.get("domain") or "unknown"),
+            str(data.get("variant") or "unknown"),
+            solver_registry.snapshot(),
+        )
+        result.update(
+            route="micro_solver_fallback" if raw_backend else "micro_solver",
+            outcome="out_of_fragment",
+            unavailable=True,
+            reason=str(diagnostic.get("root_cause") or "missing_backend"),
+            boundary_status="missing_backend",
+            ceiling_reason="missing_backend",
+        )
+        active_or_missing = True
+
+    micro_result: Optional[Dict[str, Any]] = None
+    needs_fallback = False
+    if active_or_missing:
+        if slot is not None:
+            needs_fallback = not available
+        elif entry is not None:
+            needs_fallback = not available
+        else:
+            needs_fallback = True
+        if data.get("force_micro_solver") and not available:
+            needs_fallback = True
+    if allow_micro_fallback and needs_fallback:
+        try:
+            import micro_solver
+
+            if micro_solver.supported_kind(data) is not None:
+                cfg = dict(micro_config or {})
+                cfg.setdefault("max_assignments", int(bounded.get("effective_k", 10000)))
+                caps = _runtime_caps(runtime_caps)
+                cfg.setdefault("timeout_seconds", float(caps.get("wall_clock_timeout_seconds", 5.0)))
+                cfg.setdefault("memory_mb", float(caps.get("solver_memory_mb", 128.0)))
+                micro_obligation = {
+                    **data,
+                    "backend": raw_backend or backend,
+                    "missing_backend": True,
+                    "max_assignments": int(bounded.get("effective_k", 10000)),
+                }
+                micro_result = micro_solver.solve_obligation(
+                    micro_obligation,
+                    repo_root=root,
+                    cycle=int(cycle),
+                    config=cfg,
+                    parity_checker=parity_checker,
+                )
+                result["micro_solver_fallback_used"] = True
+                result["micro_solver_bounded"] = bool(micro_result.get("micro_solver_bounded"))
+                result["assurance_tags"] = [
+                    tag for tag in (micro_result.get("assurance_tags") or []) if tag not in FORBIDDEN_FACADE_TAGS
+                ]
+                result["witness_checked"] = bool(micro_result.get("witness_checked"))
+                result["physical_validation_required"] = bool(
+                    result.get("physical_validation_required")
+                    or micro_result.get("physical_validation_required")
+                )
+                if micro_result.get("verified"):
+                    for key in (
+                        "outcome",
+                        "witness",
+                        "counterexample",
+                        "exhaust",
+                        "reason",
+                        "boundary_status",
+                        "artifact_kind",
+                        "hit_count",
+                        "promotion",
+                        "signature",
+                        "digest",
+                    ):
+                        if key in micro_result:
+                            result[key] = micro_result[key]
+                    result.update(
+                        ok=True,
+                        verified=True,
+                        decision="accepted",
+                        route=f"{result.get('route')}+micro_solver_fallback",
+                        unavailable=False,
+                    )
+                else:
+                    result["outcome"] = micro_result.get("outcome", "out_of_fragment")
+                    result["boundary_status"] = micro_result.get(
+                        "boundary_status", result.get("boundary_status")
+                    )
+                    result["micro_solver_reason"] = micro_result.get("reason")
+                    if micro_result.get("ceiling_reason"):
+                        result["ceiling_reason"] = micro_result.get("ceiling_reason")
+        except Exception as exc:  # pragma: no cover - defensive
+            result["micro_solver_reason"] = f"micro_solver_error:{type(exc).__name__}"
+
+    # Constraint retention and semantic-preservation checks.
+    expected_constraints = data.get("constraints")
+    if expected_constraints is None:
+        kind_hint = str(data.get("kind") or "").strip().lower()
+        if data.get("lhs") is not None or data.get("expr") is not None:
+            expected_constraints = [f"{data.get('lhs', data.get('expr', ''))} == {data.get('rhs', '')}"]
+        elif kind_hint in ("linear", "linear_equation", "linear_q", "linear_rational") or (
+            "a" in data and "b" in data
+        ):
+            expected_constraints = [f"{data.get('a', 0)}*x + {data.get('b', 0)} == 0"]
+        else:
+            expected_constraints = []
+    elif isinstance(expected_constraints, str):
+        expected_constraints = [expected_constraints]
+    else:
+        expected_constraints = [str(item) for item in expected_constraints]
+    actual_constraints = result.get("constraints")
+    if actual_constraints is None:
+        actual_constraints = list(expected_constraints)
+    elif isinstance(actual_constraints, str):
+        actual_constraints = [actual_constraints]
+    else:
+        actual_constraints = [str(item) for item in actual_constraints]
+    dropped = [item for item in expected_constraints if item not in actual_constraints]
+    result["constraints"] = actual_constraints
+    result["expected_constraints"] = list(expected_constraints)
+    result["dropped_constraints"] = dropped
+    result["constraint_retention_ok"] = not dropped
+    result["constraint_retention_checks"] = {
+        "expected_count": len(expected_constraints),
+        "actual_count": len(actual_constraints),
+        "dropped": list(dropped),
+        "ok": not dropped,
+    }
+
+    # Unit signature (pint) and semantic fingerprint drift check.
+    try:
+        import working_set
+
+        unit_probe = {
+            "unit_signature": data.get("unit_signature"),
+            "lhs": data.get("lhs"),
+            "rhs": data.get("rhs"),
+        }
+        kind_word = str(data.get("kind") or "").strip().lower()
+        domain_word = str(data.get("domain") or "").strip().lower()
+        is_unit_scope = (
+            backend == "pint"
+            or raw_backend == "pint"
+            or kind_word == "unit_check"
+            or domain_word in ("units", "physics", "dimensional_analysis", "electronics")
+        )
+        if data.get("unit_signature") is not None:
+            result["unit_signature"] = str(data.get("unit_signature"))
+        elif is_unit_scope and backend == "pint" and not available:
+            result["unit_signature"] = "pint_unavailable"
+        elif is_unit_scope:
+            result["unit_signature"] = working_set._unit_signature(unit_probe)
+        else:
+            result["unit_signature"] = "dimensionless"
+        fingerprint = working_set.semantic_fingerprint(
+            {
+                "spec": {k: data.get(k) for k in sorted(data) if k not in ("force_micro_solver",)},
+                "logic_system": result.get("logic_system"),
+                "axioms": result.get("axioms"),
+                "constraints": actual_constraints,
+                "unit_signature": result.get("unit_signature"),
+            }
+        )
+        expected_fp = data.get("expected_fingerprint")
+        spec_drift = bool(data.get("spec_drift") is True or result.get("spec_drift") is True)
+        if isinstance(expected_fp, Mapping):
+            for field in ("spec_hash", "unit_signature", "axiom_set_hash", "logic_system"):
+                wanted = expected_fp.get(field)
+                if wanted is not None and str(wanted) != str(fingerprint.get(field)):
+                    spec_drift = True
+        result["spec_drift"] = spec_drift
+        result["semantic_fingerprint"] = fingerprint
+    except Exception:  # pragma: no cover - defensive
+        result.setdefault("unit_signature", str(data.get("unit_signature") or "dimensionless"))
+        result["spec_drift"] = bool(data.get("spec_drift") is True or result.get("spec_drift") is True)
+
+    parity_mismatch = bool(
+        data.get("translation_semantic_mismatch") is True
+        or result.get("translation_semantic_mismatch") is True
+    )
+    if callable(parity_checker):
+        try:
+            parity_value = parity_checker()
+            if isinstance(parity_value, Mapping):
+                parity_mismatch = parity_mismatch or bool(
+                    parity_value.get("translation_semantic_mismatch", False)
+                )
+            else:
+                parity_mismatch = parity_mismatch or bool(parity_value)
+        except Exception:
+            parity_mismatch = True
+    elif isinstance(parity_checker, Mapping):
+        parity_mismatch = parity_mismatch or bool(
+            parity_checker.get("translation_semantic_mismatch", False)
+        )
+    result["translation_semantic_mismatch"] = parity_mismatch
+
+    unit_mismatch = bool(
+        data.get("unit_mismatch") is True
+        or data.get("silent_unit_conversion") is True
+        or result.get("silent_unit_conversion") is True
+        or result.get("units_valid") is False
+    )
+    ambiguous = bool(
+        data.get("ambiguity") is True
+        or data.get("ambiguous") is True
+        or result.get("ambiguity") is True
+        or result.get("ambiguous") is True
+        or str(result.get("reason") or "") in ("ambiguous", "ambiguity", "unit_ambiguous")
+    )
+    forbidden_tags = [
+        tag
+        for tag in (result.get("assurance_tags") or [])
+        if str(tag) in FORBIDDEN_FACADE_TAGS
+    ]
+    if forbidden_tags:
+        result["assurance_tags"] = [
+            tag for tag in (result.get("assurance_tags") or []) if str(tag) not in FORBIDDEN_FACADE_TAGS
+        ]
+    vetoes: List[str] = []
+    if result.get("spec_drift"):
+        vetoes.append("spec_drift")
+    if unit_mismatch:
+        vetoes.append("unit_mismatch")
+    if ambiguous:
+        vetoes.append("ambiguity")
+    if parity_mismatch:
+        vetoes.append("translation_semantic_mismatch")
+    if dropped:
+        vetoes.append("dropped_constraints")
+    if int(result.get("counterexample_regressions", 0) or 0) > 0 or data.get("counterexample_regression") is True:
+        vetoes.append("counterexample_regression")
+    if forbidden_tags:
+        vetoes.append("forbidden_assurance_tag")
+    if vetoes:
+        raw_outcome = result.get("outcome")
+        result.update(
+            ok=False,
+            verified=False,
+            decision="vetoed",
+            raw_outcome=raw_outcome,
+            outcome="out_of_fragment",
+            boundary_status="vetoed",
+            veto_reasons=vetoes,
+            spec_drift=bool(result.get("spec_drift") or "spec_drift" in vetoes),
+            translation_semantic_mismatch=bool(
+                result.get("translation_semantic_mismatch") or "translation_semantic_mismatch" in vetoes
+            ),
+        )
+        if result.get("ceiling_reason") is None:
+            result["ceiling_reason"] = "boundary_status"
+
+    kind_lower = str(data.get("kind") or "").strip().lower()
+    domain_lower = str(data.get("domain") or "").strip().lower()
+    if (
+        backend == "pint"
+        or raw_backend == "pint"
+        or kind_lower == "unit_check"
+        or domain_lower in ("units", "physics", "dimensional_analysis", "electronics")
+        or bool(data.get("physical_validation_required"))
+    ):
+        result["physical_validation_required"] = True
+    try:
+        import ceiling_contract
+
+        ceiling_contract.apply_ceiling(
+            result,
+            backend_available=bool(available or result.get("verified")),
+            physical_domain=bool(result.get("physical_validation_required")),
+            backend=backend or raw_backend,
+        )
+    except Exception:  # pragma: no cover - defensive
+        result.setdefault("ceiling_reason", None)
+    return result
+
+
+def solve_obligation(obligation: Mapping[str, Any], **kwargs: Any) -> Dict[str, Any]:
+    """Alias for :func:`route_obligation` for unified facade callers."""
+    return route_obligation(obligation, **kwargs)
+
+
+def facade_snapshot(
+    repo_root: Optional[Path | str] = None,
+    *,
+    runtime_caps: Optional[Mapping[str, Any]] = None,
+    headroom: Optional[Mapping[str, Any]] = None,
+) -> Dict[str, Any]:
+    snap = solver_registry.snapshot()
+    bounded = compute_bounded_dimensions(
+        {}, repo_root=repo_root, runtime_caps=runtime_caps, headroom=headroom
+    )
+    active = [name for name in ACTIVE_BACKENDS if name in set(snap.get("available") or [])]
+    return {
+        "version": FACADE_VERSION,
+        "active_backends": active,
+        "heavy_solver_slots": list(snap.get("heavy_solver_slots") or []),
+        "max_bounded_k": bounded.get("max_bounded_k"),
+        "runtime_caps": dict(bounded.get("runtime_caps") or {}),
+        "literal_infinite_axes": False,
     }
 
 

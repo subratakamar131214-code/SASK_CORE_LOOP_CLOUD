@@ -344,6 +344,38 @@ linear equations and finite-domain exhaust checks.
 `scripts/seed_signal_tasks.py` invokes the micro-solver fallback when a task's
 declared backend is unavailable.
 
+## 5.6 Unified bounded facade and surgical solver upgrader
+
+`solver_factory.route_obligation` (also exposed as `solver_registry.route_obligation`
+and `solver_registry.solve`) is the single backward-compatible facade for active
+backends, ephemeral micro-solvers, and registered heavy-solver slots.
+
+- **Active and heavy slots:** active backends are `stdlib_exact`, `z3-solver`,
+  `sympy`, `egraph_engine`, `pint`, `python-sat`, and `ortools`. Registered heavy
+  slots cover `coqc`/`rocq`, `lean`/`lean4`, `isabelle`, and allowlisted
+  simulators (`ngspice`, `iverilog`, `verilator`). Simulator slots stay off
+  until `ENABLE_SIMULATOR_SLOTS=1` and the binary is provisioned on InstaBox or
+  a sidecar; GitHub CI never downloads heavy tools.
+- **Maximal bounded `k`:** `compute_bounded_dimensions` caps runtime capacity by
+  wall-clock timeout, `rss_mb_peak` budget, solver memory, disk/inode headroom,
+  and the configured hard cap. It reports `max_bounded_k`, `effective_k`,
+  `binding_cap`, and explicit `ceiling_reason`; literal infinite axes are never
+  claimed.
+- **Scoped verdicts:** every routed result carries `logic_system`, `axioms`,
+  `unit_signature`, constraint-retention checks, `spec_drift`,
+  `translation_semantic_mismatch`, counterexample non-regression, and
+  `boundary_status`. Spec drift, unit mismatch, ambiguity, parity mismatch,
+  dropped constraints, counterexample regressions, and forbidden assurance tags
+  veto acceptance.
+- **Surgical upgrader:** `scripts/surgical_solver_upgrade.py` targets one
+  allowlisted component or itself. It snapshots hashes, validates the candidate
+  syntax and required symbols, runs shadow checks (`verify.py`, `telos.py`,
+  `solver_registry.py --check`, translation parity, and counterexample checks),
+  applies atomically, and restores the previous known-good bytes on any veto or
+  post-apply regression. Demand and opportunistic improvement requests enter
+  `state/solver_gaps.json` only when headroom and allowlists pass, and heavy
+  provisioning requests are rejected inside GitHub CI runners.
+
 ## 6. Public-safety invariants
 
 - `ip_quarantine/`, `artifacts/private_candidates/`, and `sask_v2/state/` are
