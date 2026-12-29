@@ -351,10 +351,12 @@ def detect_gaps(
                 continue
             if pair not in SYNTHESIZABLE_PAIRS:
                 gap["synthesized"] = False
-                if str(gap.get("reason") or "").startswith("optional_package_missing") or gap.get("reason") in (
-                    "external_toolchain_missing",
-                    "flag_disabled",
-                ) or str(gap.get("reason") or "").startswith("flag_disabled"):
+                gap_reason = str(gap.get("reason") or "")
+                if (
+                    gap_reason.startswith("optional_package_missing")
+                    or gap_reason.startswith("external_toolchain_missing")
+                    or gap_reason.startswith("flag_disabled")
+                ):
                     # Keep the precise root cause; do not mask it as unsynthesizable.
                     pass
                 else:
@@ -626,18 +628,30 @@ def reconcile_gaps(
                 gap["unprovisioned_heavy_slot"] = True
                 gap["external_prover_provisioned"] = False
                 gap["boundary_status"] = "missing_backend"
+                external_tool = str(capability.get("external_prover") or "")
+                if external_tool and (
+                    reason.startswith("uncovered_pair")
+                    or reason in ("missing_backend", "backend_unavailable", "")
+                ):
+                    gap["reason"] = f"external_toolchain_missing:{external_tool}"
+                    reason = gap["reason"]
                 if not gap.get("routed_fallback"):
                     gap["routed_fallback"] = True
                     gap["route_status"] = "routed_fallback"
                     gap["routed_at"] = now
                 if key not in routed_fallback:
                     routed_fallback.append(key)
-        optional = any(reason == f"optional_package_missing:{pkg}" for pkg in DEFERRED_PACKAGES)
+        optional = reason.startswith("optional_package_missing:")
+        optional_pkg = reason.split(":", 1)[1] if optional else ""
         if optional and entry is not None and entry.get("available"):
             if not gap.get("resolved"):
                 gap["resolved"] = True
                 gap["resolved_at"] = now
-                gap["resolved_reason"] = "demand_triggered_optional_install"
+                gap["resolved_reason"] = (
+                    "demand_triggered_optional_install"
+                    if optional_pkg in DEFERRED_PACKAGES
+                    else "optional_package_available"
+                )
                 changed += 1
             gap["deferred"] = False
             gap["route_status"] = "closed_backend_available"

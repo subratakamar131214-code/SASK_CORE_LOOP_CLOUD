@@ -2573,7 +2573,10 @@ class TestInsiderDefectRouterAndReportLinter(unittest.TestCase):
         gaps_path.write_text(
             json.dumps({"version": 1, "gaps": gaps}, indent=2), encoding="utf-8"
         )
-        detected = idr.detect_state_defects(self.root, telemetry_records=[])
+        with mock.patch.object(
+            solver_registry, "get_backend", return_value={"name": "pint", "available": False}
+        ):
+            detected = idr.detect_state_defects(self.root, telemetry_records=[])
         kinds = {item["kind"] for item in detected}
         self.assertIn("spec_drift", kinds)
         missing = [item for item in detected if item["kind"] == "missing_backend"]

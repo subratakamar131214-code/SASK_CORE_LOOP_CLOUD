@@ -352,7 +352,7 @@ def detect_state_defects(
             reason.startswith("optional_package_missing")
             or reason.startswith("external_toolchain_missing")
             or reason in ("missing_backend", "backend_unavailable")
-        ) and not capability_fallback:
+        ) and not capability_fallback and not _backend_available(backend):
             defects.append(
                 _defect(
                     "missing_backend",
@@ -472,6 +472,19 @@ def _capability_fallback_route(key: str) -> Optional[Dict[str, Any]]:
     if route and route.get("capability_wired") and route.get("fallback_route"):
         return route
     return None
+
+
+def _backend_available(backend: str) -> bool:
+    target = str(backend or "").strip().lower()
+    if not target:
+        return False
+    try:
+        import solver_registry
+
+        entry = solver_registry.get_backend(target)
+    except Exception:
+        return False
+    return bool(entry is not None and entry.get("available"))
 
 
 def _missing_backend_closed(repo_root: Path, key: str) -> bool:
