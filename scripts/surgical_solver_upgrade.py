@@ -56,6 +56,9 @@ TARGET_FILES: Dict[str, str] = {
     "micro_solver": "micro_solver.py",
     "translation_parity": "translation_parity.py",
     "seed_signal_tasks": "scripts/seed_signal_tasks.py",
+    "cycle_telemetry": "cycle_telemetry.py",
+    "insider_defect_router": "insider_defect_router.py",
+    "report_linter": "report_linter.py",
 }
 REQUIRED_SYMBOLS: Dict[str, Tuple[str, ...]] = {
     "self": ("detect_triggers", "surgical_upgrade", "request_upgrade"),
@@ -64,6 +67,9 @@ REQUIRED_SYMBOLS: Dict[str, Tuple[str, ...]] = {
     "micro_solver": ("solve_obligation", "MicroSolverManager"),
     "translation_parity": ("run_parity_checks",),
     "seed_signal_tasks": ("run_seed",),
+    "cycle_telemetry": ("compact_ledger", "ledger_invariants", "append_record"),
+    "insider_defect_router": ("canonical_fingerprint", "DefectRouter", "run_cycle", "observe_report_output"),
+    "report_linter": ("lint_report", "filter_open_items", "assert_no_false_closure"),
 }
 ALLOWED_REQUEST_BACKENDS = frozenset(
     {
@@ -517,6 +523,24 @@ def detect_triggers(
                 "reason": "adapter_spec_drift",
             }
         )
+    try:
+        import insider_defect_router  # local import to avoid cycles
+
+        for item in insider_defect_router.detect_state_defects(root):
+            if not isinstance(item, Mapping):
+                continue
+            trigger = {
+                "kind": str(item.get("kind") or "insider_defect"),
+                "target": str(item.get("target") or "insider_defect_router"),
+                "source": "insider_defect_router",
+                "key": str(item.get("key") or ""),
+                "reason": str(item.get("detail") or item.get("reason") or ""),
+            }
+            if item.get("backend"):
+                trigger["backend"] = item.get("backend")
+            triggers.append(trigger)
+    except Exception:
+        pass
     for item in extra or []:
         if isinstance(item, Mapping) and item:
             triggers.append(dict(item))
@@ -607,6 +631,38 @@ def _default_edit(target: str, original_text: str, trigger: Mapping[str, Any]) -
             "recorded_at": stamp,
         }
         line = f"SURGICAL_UPGRADE_RULES: Dict[str, Any] = {json.dumps(rules, sort_keys=True)}"
+        return original_text[: match.start()] + line + original_text[match.end() :]
+    rule_markers = {
+        "insider_defect_router": "ROUTER_RULES",
+        "report_linter": "LINTER_RULES",
+        "cycle_telemetry": "MEMORY_INVARIANTS",
+    }
+    marker_name = rule_markers.get(target)
+    if marker_name:
+        match = re.search(
+            rf"^{marker_name}(?:: Dict\[str, Any\])? = (.*)$",
+            original_text,
+            flags=re.MULTILINE,
+        )
+        if not match:
+            raise ValueError(f"{marker_name.lower()}_marker_missing")
+        try:
+            current = ast.literal_eval(match.group(1))
+            if not isinstance(current, dict):
+                current = {}
+        except Exception:
+            current = {}
+        rules = dict(current)
+        key = str(trigger.get("kind") or "opportunistic_improvement")
+        rules["revision"] = int(rules.get("revision", 1) or 1) + 1
+        rules["last_trigger"] = key
+        rules["updated_at"] = stamp
+        rules[key] = {
+            "target": target,
+            "reason": str(trigger.get("reason") or key),
+            "recorded_at": stamp,
+        }
+        line = f"{marker_name}: Dict[str, Any] = {json.dumps(rules, sort_keys=True)}"
         return original_text[: match.start()] + line + original_text[match.end() :]
     raise ValueError(f"no_default_edit_for_target:{target}")
 

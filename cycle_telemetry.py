@@ -35,6 +35,7 @@ TUNING_PATH = ROOT / "sask_tuning.json"
 
 MAX_RECORDS = 120
 MAX_FIXES = 200
+MEMORY_INVARIANTS: Dict[str, Any] = {"revision": 1, "max_ledger_lines": 20000, "max_steps_per_record": 128, "compact_batch": 256}
 
 VERDICT_RECORD_TYPE = "verification_verdict"
 SCALE_RECORD_TYPE = "scale_event"
@@ -42,6 +43,7 @@ _EVENT_RECORD_TYPES = (VERDICT_RECORD_TYPE, SCALE_RECORD_TYPE)
 
 _LEDGER_LOCK = threading.RLock()
 _FIX_LOCK = threading.RLock()
+_APPEND_COUNTER = 0
 
 DISCIPLINE_FLOOR = 0.90
 WINDOW_MINUTES = 340.0
@@ -240,6 +242,9 @@ class CycleRecorder:
             }
             if wall >= 0.001:
                 self.steps.append(step)
+                max_steps = int(MEMORY_INVARIANTS.get("max_steps_per_record", 128) or 128)
+                if len(self.steps) > max_steps:
+                    self.steps = self.steps[-max_steps:]
             if rss is not None:
                 self.peak_rss_mb = max(self.peak_rss_mb, rss)
             self._last_t = now
@@ -388,12 +393,147 @@ def _extract_outcomes(details: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def _max_ledger_lines() -> int:
+    raw = os.environ.get("SASK_MAX_LEDGER_LINES")
+    if raw:
+        try:
+            return max(100, int(raw))
+        except ValueError:
+            pass
+    try:
+        return max(100, int(MEMORY_INVARIANTS.get("max_ledger_lines", 20000) or 20000))
+    except (TypeError, ValueError):
+        return 20000
+
+
+def ledger_invariants(path: Optional[Path | str] = None) -> Dict[str, Any]:
+    """Report bounded-retention invariants for a JSONL telemetry ledger."""
+    target = Path(path) if path is not None else LEDGER_PATH
+    max_lines = _max_ledger_lines()
+    max_steps = int(MEMORY_INVARIANTS.get("max_steps_per_record", 128) or 128)
+    lines = 0
+    max_record_steps = 0
+    size_bytes = 0
+    try:
+        size_bytes = target.stat().st_size
+        with target.open("r", encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                if not line.strip():
+                    continue
+                lines += 1
+                try:
+                    item = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(item, dict) and isinstance(item.get("steps"), list):
+                    max_record_steps = max(max_record_steps, len(item["steps"]))
+    except OSError:
+        pass
+    return {
+        "ok": lines <= max_lines and max_record_steps <= max_steps,
+        "path": str(target),
+        "lines": lines,
+        "bytes": size_bytes,
+        "max_ledger_lines": max_lines,
+        "over_by": max(0, lines - max_lines),
+        "max_record_steps": max_record_steps,
+        "max_steps_per_record": max_steps,
+    }
+
+
+def compact_ledger_bounded(
+    path: Optional[Path | str] = None,
+    *,
+    max_lines: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Bound ledger retention by keeping the newest ``max_lines`` records.
+
+    The file is rewritten atomically in place; it is never deleted or renamed.
+    """
+    target = Path(path) if path is not None else LEDGER_PATH
+    cap = max(1, int(max_lines if max_lines is not None else _max_ledger_lines()))
+    if not target.is_file():
+        return {
+            "ok": True,
+            "compacted": False,
+            "reason": "missing_ledger",
+            "path": str(target),
+            "before_lines": 0,
+            "after_lines": 0,
+            "max_lines": cap,
+        }
+    try:
+        lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return {
+            "ok": False,
+            "compacted": False,
+            "reason": "read_failed",
+            "path": str(target),
+            "before_lines": 0,
+            "after_lines": 0,
+            "max_lines": cap,
+        }
+    before = len(lines)
+    if before <= cap:
+        return {
+            "ok": True,
+            "compacted": False,
+            "reason": "within_bounds",
+            "path": str(target),
+            "before_lines": before,
+            "after_lines": before,
+            "max_lines": cap,
+        }
+    kept = lines[-cap:]
+    try:
+        atomic_write_text(target, "\n".join(kept) + "\n")
+    except OSError:
+        return {
+            "ok": False,
+            "compacted": False,
+            "reason": "write_failed",
+            "path": str(target),
+            "before_lines": before,
+            "after_lines": before,
+            "max_lines": cap,
+        }
+    return {
+        "ok": True,
+        "compacted": True,
+        "reason": "trimmed_to_bound",
+        "path": str(target),
+        "before_lines": before,
+        "after_lines": len(kept),
+        "max_lines": cap,
+    }
+
+
+def maybe_compact_ledger(path: Optional[Path | str] = None) -> Dict[str, Any]:
+    """Cheap size-gated compaction check used after telemetry appends."""
+    target = Path(path) if path is not None else LEDGER_PATH
+    cap = _max_ledger_lines()
+    try:
+        size = target.stat().st_size
+    except OSError:
+        return {"ok": True, "compacted": False, "reason": "missing_ledger", "path": str(target)}
+    if size <= cap * 220:
+        return {"ok": True, "compacted": False, "reason": "below_size_threshold", "path": str(target)}
+    return compact_ledger_bounded(target, max_lines=cap)
+
+
 def append_record(record: Dict[str, Any]) -> None:
     with _LEDGER_LOCK:
+        global _APPEND_COUNTER
         try:
             LEDGER_PATH.parent.mkdir(parents=True, exist_ok=True)
             with LEDGER_PATH.open("a", encoding="utf-8") as handle:
                 handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+            _APPEND_COUNTER += 1
+            batch = int(MEMORY_INVARIANTS.get("compact_batch", 256) or 256)
+            if _APPEND_COUNTER >= batch:
+                _APPEND_COUNTER = 0
+                maybe_compact_ledger(LEDGER_PATH)
         except OSError:
             pass
         latest = _read_json(LATEST_PATH, {})

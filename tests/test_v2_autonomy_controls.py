@@ -13,12 +13,15 @@ from pathlib import Path
 from unittest import mock
 
 import ceiling_contract
+import cycle_telemetry as ct
 import data_harvester as dh
+import insider_defect_router as idr
 import micro_solver
 import ops_headroom
 import sat_cp_sat
 import shadow_lane
 import solver_factory
+import report_linter
 import solver_registry
 from scripts import surgical_solver_upgrade as ssu
 import training_pipeline as tp
@@ -2163,6 +2166,238 @@ class TestUnifiedFacadeAndSurgicalUpgrade(unittest.TestCase):
         self.assertEqual(gaps.read_text("utf-8"), before_text)
         state = json.loads((self.root / "state" / "surgical_upgrade.json").read_text("utf-8"))
         self.assertGreaterEqual(len(state["rejected_requests"]), 3)
+
+
+class TestInsiderDefectRouterAndReportLinter(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        (self.root / "state").mkdir(parents=True, exist_ok=True)
+        (self.root / "scripts").mkdir(parents=True, exist_ok=True)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def _copy_target(self, relative: str) -> Path:
+        source = Path(__file__).resolve().parent.parent / relative
+        target = self.root / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(source.read_bytes())
+        return target
+
+    def test_insider_defect_capture_and_canonical_deduplication(self) -> None:
+        report = "\n".join(
+            [
+                "Result 100%_proved",
+                "All gates passed",
+                "2026-12-29T11:44:20+00:00 at shift window",
+            ]
+            + ["body line %d" % i for i in range(10)]
+            + ["Warning caveat: physical_validation_required true"]
+        )
+        defects = idr.detect_report_defects(report, source="report")
+        kinds = {item["kind"] for item in defects}
+        self.assertIn("false_closure_header", kinds)
+        self.assertIn("clock_shift_noise", kinds)
+        self.assertIn("repeat_solved_item", kinds)
+        self.assertIn("buried_caveat", kinds)
+        router = idr.DefectRouter(self.root)
+        first = router.observe([{"kind": "rss_creep", "detail": "rss rose 12.5 MB at 2026-12-29T11:00:00+00:00"}])
+        self.assertEqual(first["captured_count"], 1)
+        self.assertEqual(len(first["routed"]), 1)
+        check_count = len(json.loads((self.root / idr.REGRESSIONS_RELATIVE).read_text("utf-8"))["checks"])
+        self.assertEqual(check_count, 1)
+        again = router.observe([{"kind": "rss_creep", "detail": "rss rose 18.9 MB at 2027-01-02T04:00:00+00:00"}])
+        self.assertEqual(again["captured_count"], 0)
+        self.assertEqual(again["duplicates_suppressed"], 1)
+        self.assertEqual(len(json.loads((self.root / idr.REGRESSIONS_RELATIVE).read_text("utf-8"))["checks"]), 1)
+        fingerprint = first["routed"][0]["fingerprint"]
+        self.assertEqual(fingerprint, idr.canonical_fingerprint("rss_creep", "cycle_telemetry", "", "rss rose 99 MB at 2030-01-01T00:00:00+00:00"))
+        router.mark_resolved(fingerprint)
+        solved = router.observe([{"kind": "rss_creep", "detail": "rss rose 20 MB at 2028-03-04T05:00:00+00:00"}])
+        self.assertEqual(len(solved["suppressed_repeats"]), 1)
+        self.assertEqual(solved["routed_count"], 0)
+        # Protected suites stay untouched; regression checks live in state only.
+        self.assertTrue((self.root / idr.STATE_RELATIVE).is_file())
+        self.assertFalse((self.root / "verify_golden_suite.json").exists())
+
+    def test_anti_over_scrub_quarantine_preserves_caveats(self) -> None:
+        text = "\n".join(
+            [
+                "All gates passed",
+                "- solved item: old work",
+                "2026-12-29T11:44:20+00:00 at shift window",
+                "Solved warning: caveat bounded result not proven",
+                "Caveat: physical_validation_required true",
+                "Body detail",
+            ]
+        )
+        result = report_linter.lint_report(text)
+        self.assertIn("caveat bounded result not proven", result["cleaned_text"])
+        self.assertIn("physical_validation_required", result["cleaned_text"])
+        self.assertNotIn("All gates passed", result["cleaned_text"])
+        self.assertNotIn("solved item: old work", result["cleaned_text"])
+        self.assertNotIn("shift window", result["cleaned_text"])
+        self.assertGreaterEqual(result["quarantined_count"], 1)
+        filtered = report_linter.filter_open_items(
+            [
+                "already solved: old work",
+                "blocker: physical_validation_required hardware test",
+                "2026-12-29T11:44:20+00:00 at shift window",
+            ]
+        )
+        self.assertEqual(filtered["removed_count"], 2)
+        self.assertEqual(filtered["quarantined_count"], 1)
+        self.assertIn("physical_validation_required", str(filtered["kept"]))
+        router = idr.DefectRouter(self.root)
+        result = router.observe(
+            [
+                {
+                    "kind": "buried_caveat",
+                    "detail": "warning caveat buried below header",
+                    "preserve_text": "Warning: bounded result",
+                }
+            ]
+        )
+        self.assertEqual(result["quarantined_count"], 1)
+        self.assertEqual(result["routed_count"], 0)
+        self.assertEqual(result["summary"]["quarantine_count"], 1)
+        self.assertIn("Warning: bounded result", json.dumps(router.summary()["open"]) + json.dumps(result["quarantined"]))
+
+    def test_live_surgical_target_and_self_rule_patch_with_rollback(self) -> None:
+        stub = lambda *_args, **_kwargs: {"ok": True, "checks": {}, "vetoes": []}
+        router_target = self._copy_target("insider_defect_router.py")
+        before = router_target.read_text("utf-8")
+        applied = ssu.surgical_upgrade(
+            self.root,
+            target="insider_defect_router",
+            trigger={"kind": "spec_drift", "reason": "router_self_rule_test"},
+            triggers=[{"kind": "spec_drift", "reason": "router_self_rule_test"}],
+            shadow_runner=stub,
+            post_apply_verifier=lambda *_args: True,
+        )
+        self.assertTrue(applied["ok"], applied)
+        self.assertTrue(applied["applied"])
+        after = router_target.read_text("utf-8")
+        self.assertIn('"last_trigger": "spec_drift"', after)
+        self.assertNotEqual(before, after)
+        rules_after = json.loads(after.split("ROUTER_RULES: Dict[str, Any] = ", 1)[1].splitlines()[0])
+        self.assertEqual(rules_after["revision"], 2)
+        self.assertIn("spec_drift", rules_after)
+
+        ssu_target = self._copy_target("scripts/surgical_solver_upgrade.py")
+        self_edit = ssu.surgical_upgrade(
+            self.root,
+            target="self",
+            trigger={"kind": "rss_creep", "reason": "self_rule_test"},
+            triggers=[{"kind": "rss_creep", "reason": "self_rule_test"}],
+            shadow_runner=stub,
+            post_apply_verifier=lambda *_args: True,
+        )
+        self.assertTrue(self_edit["ok"], self_edit)
+        self.assertIn('"last_trigger": "rss_creep"', ssu_target.read_text("utf-8"))
+
+        linter_target = self._copy_target("report_linter.py")
+        original_bytes = linter_target.read_bytes()
+        rolled = ssu.surgical_upgrade(
+            self.root,
+            target="report_linter",
+            trigger={"kind": "false_closure_header", "reason": "rollback_test"},
+            triggers=[{"kind": "false_closure_header", "reason": "rollback_test"}],
+            shadow_runner=stub,
+            post_apply_verifier=lambda *_args: False,
+        )
+        self.assertFalse(rolled["ok"])
+        self.assertTrue(rolled["rolled_back"])
+        self.assertEqual(rolled["reason"], "post_apply_regression_rolled_back")
+        self.assertEqual(linter_target.read_bytes(), original_bytes)
+
+    def test_requires_real_human_task_routing(self) -> None:
+        router = idr.DefectRouter(self.root)
+        result = router.observe(
+            [
+                {"kind": "physical_validation", "detail": "hardware assembly must be tested", "physical_validation_required": True},
+                {"kind": "unit_mismatch", "detail": "gap length|unit_check: incompatible units", "key": "length|unit_check"},
+            ]
+        )
+        self.assertEqual(result["human_task_count"], 1)
+        self.assertEqual(result["human_tasks"][0]["classification"], "requires_real_human_task")
+        self.assertIn("Physically", result["human_tasks"][0]["action"])
+        self.assertEqual(result["routed_count"], 1)
+        self.assertEqual(result["routed"][0]["kind"], "unit_mismatch")
+        self.assertFalse(any(item.get("kind") == "physical_validation" for item in result["routed"]))
+
+    def test_rss_creep_detection_and_bounded_memory_invariants(self) -> None:
+        records = []
+        for index in range(6):
+            records.append(
+                {
+                    "record_type": "engineer_cycle",
+                    "rss_mb_peak": 200.0 + index * 10.0,
+                    "steps": [{"module": "prover", "phase": "prove", "rss_delta_mb": 4.0}],
+                }
+            )
+        creep = idr.detect_rss_creep(records)
+        self.assertIsNotNone(creep)
+        self.assertEqual(creep["kind"], "rss_creep")
+        self.assertEqual(creep["driver"], "prover")
+        dropped = idr.detect_state_defects(
+            self.root,
+            telemetry_records=[{"constraint_retention_ok": False, "dropped_constraints": ["x>0"]}],
+        )
+        self.assertIn("dropped_constraint", {item["kind"] for item in dropped})
+        ledger = self.root / "ledger.jsonl"
+        ledger.write_text("\n".join(json.dumps({"n": i}) for i in range(10)) + "\n", encoding="utf-8")
+        compacted = ct.compact_ledger_bounded(ledger, max_lines=4)
+        self.assertTrue(compacted["ok"])
+        self.assertTrue(compacted["compacted"])
+        self.assertEqual(compacted["after_lines"], 4)
+        self.assertTrue(ledger.is_file())
+        kept = [json.loads(line) for line in ledger.read_text("utf-8").splitlines()]
+        self.assertEqual([item["n"] for item in kept], [6, 7, 8, 9])
+        inv = ct.ledger_invariants(ledger)
+        self.assertTrue(inv["ok"])
+        self.assertEqual(inv["lines"], 4)
+        self.assertGreaterEqual(ct.MEMORY_INVARIANTS["max_ledger_lines"], 100)
+        self.assertIn("max_steps_per_record", ct.MEMORY_INVARIANTS)
+
+    def test_organic_signal_excludes_nonsolver_telemetry_noise(self) -> None:
+        rows = [
+            {"record_type": "fence_cache_hit", "signature_hash": "sig-%d" % i, "ts": "2026-12-29T00:00:%02d+00:00" % (i % 60)}
+            for i in range(20)
+        ]
+        rows.extend(
+            [
+                {"record_type": "unit_check_probe", "id": "u1", "outcome": "proved", "lhs": "1 m", "rhs": "1 m"},
+                {"record_type": "unit_check_probe", "id": "u2", "outcome": "disproved_with_counterexample", "lhs": "1 m", "rhs": "1 s"},
+            ]
+        )
+        _write_jsonl(self.root / "cycle_telemetry.jsonl", rows)
+        summary = dh.Harvester(self.root, signal_window=10).harvest()
+        self.assertEqual(summary["by_origin"].get("telemetry"), 20)
+        self.assertEqual(summary["by_origin"].get("organic"), 2)
+        self.assertEqual(summary["organic_signal_rate_window"], 1.0)
+        self.assertFalse(summary["organic_signal_starvation_warning"])
+        # A stale noisy stored window is rebuilt from clean shard records.
+        index_path = self.root / "data" / "harvested" / "index.json"
+        index = json.loads(index_path.read_text("utf-8"))
+        index["organic_outcome_window"] = ["unknown_undecidable"] * 10
+        index["organic_signal_monitor"] = {
+            "signal_starvation_warning": True,
+            "signal_rate": 0.0,
+            "signal_samples": 0,
+            "abstention_ratio": 1.0,
+            "sample_count": 10,
+            "priority_task_families": ["rational_identity"],
+        }
+        index_path.write_text(json.dumps(index), encoding="utf-8")
+        _write_jsonl(
+            self.root / "data" / "traces" / "fresh_unit.jsonl",
+            [{"record_type": "unit_check_probe", "id": "u3", "outcome": "proved", "lhs": "2 m", "rhs": "2 m"}],
+        )
+        refreshed = dh.Harvester(self.root, signal_window=10).harvest()
+        self.assertFalse(refreshed["organic_signal_starvation_warning"])
+        self.assertGreater(refreshed["organic_signal_rate_window"], 0.9)
 
 
 if __name__ == "__main__":

@@ -405,6 +405,12 @@ class EngineeringEngine:
             ledger.parent.mkdir(parents=True, exist_ok=True)
             with ledger.open("a", encoding="utf-8") as handle:
                 handle.write(json.dumps(record, ensure_ascii=False, default=str) + "\n")
+            try:
+                from cycle_telemetry import maybe_compact_ledger
+
+                maybe_compact_ledger(ledger)
+            except Exception:
+                pass
         except OSError:
             self.silent_fallbacks.append("telemetry_write_failed")
             return None

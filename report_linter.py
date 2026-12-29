@@ -1,0 +1,263 @@
+"""Deterministic output linter and anti-over-scrubbing guard for SASK.
+
+The linter strips solved items, green gates, and clock/shift-only notes from
+reports while keeping caveats, boundary statuses, and real anomalies. If a
+candidate line still carries a protected keyword it is quarantined instead of
+removed so genuine warnings are never silently scrubbed.
+
+No file is written or deleted here. Pure deterministic text processing.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+from pathlib import Path
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence
+
+LINTER_RULES: Dict[str, Any] = {"revision": 1, "strip_solved": True, "strip_green": True, "strip_clock_noise": True, "protect_caveats": True}
+
+# Real caveats, boundaries, and anomalies that must never be scrubbed.
+PROTECTED_KEYWORDS = (
+    "caveat",
+    "warning",
+    "boundary",
+    "physical_validation_required",
+    "not proven",
+    "unverified",
+    "abstain",
+    "abstention",
+    "bounded",
+    "risk",
+    "drift",
+    "mismatch",
+    "fail",
+    "error",
+    "defect",
+    "anomaly",
+    "regression",
+    "blocker",
+    "requires_real_human_task",
+    "unsolved",
+    "limitation",
+    "ceiling",
+)
+
+FORBIDDEN_CLOSURE_TAGS = (
+    "100%_proved",
+    "kernel_proved",
+    "physically_proven_without_testing",
+    "100% proved",
+    "100% proven",
+)
+
+_ISO_TS = re.compile(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?")
+_CLOCK_WORDS = (
+    "shift window",
+    "clock now",
+    "wall_clock",
+    "remaining_minutes",
+    "elapsed_minutes",
+    "current time",
+    "local time",
+)
+_SOLVED_MARKERS = (
+    "already solved",
+    "solved in earlier",
+    "solved item",
+    "solved:",
+    "all solved",
+    "fixed in previous",
+    "already fixed",
+    "already resolved",
+)
+_GREEN_MARKERS = (
+    "exit 0",
+    "exit code 0",
+    "all gates pass",
+    "all gates passed",
+    "gate passed",
+    "gates green",
+    "ci passed",
+    "run passed",
+    "passes cleanly",
+    "green gate",
+)
+
+
+def _norm(line: str) -> str:
+    return re.sub(r"\s+", " ", str(line or "").strip().lower())
+
+
+def contains_protected(text: str) -> bool:
+    low = _norm(text)
+    return any(keyword in low for keyword in PROTECTED_KEYWORDS)
+
+
+def assert_no_false_closure(text: str) -> List[str]:
+    """Return forbidden false-closure tags found in ``text``."""
+    low = str(text or "").lower()
+    return [tag for tag in FORBIDDEN_CLOSURE_TAGS if tag.lower() in low]
+
+
+def _is_clock_noise(line: str) -> bool:
+    text = _norm(line)
+    if not text:
+        return False
+    if any(word in text for word in _CLOCK_WORDS):
+        stripped = _ISO_TS.sub("", line or "")
+        tokens = re.findall(r"[A-Za-z_]{3,}", stripped)
+        clock_only = {"shift", "window", "clock", "now", "cycle", "at", "utc", "time", "minutes", "minute", "seconds", "remaining", "elapsed"}
+        if all(token.lower() in clock_only for token in tokens):
+            return True
+    # A line that is only a timestamp (with optional cycle label) is clock noise.
+    stripped = _ISO_TS.sub(" ", line or "")
+    tokens = re.findall(r"[A-Za-z_]{3,}", stripped)
+    if not tokens and re.search(r"\d{1,2}:\d{2}", line or ""):
+        return True
+    if tokens and all(token.lower() in {"at", "utc", "ts", "cycle", "shift", "clock"} for token in tokens):
+        return True
+    return False
+
+
+def _is_solved(line: str) -> bool:
+    text = _norm(line)
+    if any(marker in text for marker in _SOLVED_MARKERS):
+        return True
+    if re.match(r"^[\-\*]?\s*(solved|fixed|resolved)\b", text):
+        return True
+    return bool(re.search(r"\b(no longer (?:failing|broken|open))\b", text))
+
+
+def _is_green_gate(line: str) -> bool:
+    text = _norm(line)
+    if any(marker in text for marker in _GREEN_MARKERS):
+        return True
+    return bool(re.match(r"^[\-\*]?\s*(pass|passed|ok|success|verified|green)\b", text))
+
+
+def classify_line(line: str) -> str:
+    """Classify one report line into a deterministic category."""
+    if not str(line or "").strip():
+        return "blank"
+    if contains_protected(line):
+        return "caveat_or_anomaly"
+    if _is_clock_noise(line):
+        return "clock_shift_noise"
+    if _is_solved(line):
+        return "solved_item"
+    if _is_green_gate(line):
+        return "green_gate"
+    return "body"
+
+
+def lint_report(text: str) -> Dict[str, Any]:
+    """Strip solved/green/clock-only lines while preserving caveats."""
+    lines = str(text or "").splitlines()
+    kept: List[str] = []
+    removed: List[Dict[str, str]] = []
+    quarantined: List[Dict[str, str]] = []
+    caveats: List[str] = []
+    categories: Dict[str, int] = {}
+    for line in lines:
+        category = classify_line(line)
+        categories[category] = categories.get(category, 0) + 1
+        strip = category in ("solved_item", "green_gate", "clock_shift_noise")
+        if strip and contains_protected(line):
+            # Anti over-scrub guard: quarantine instead of silently deleting.
+            quarantined.append({"line": line, "category": category, "reason": "protected_keyword_present"})
+            kept.append(line)
+            caveats.append(line)
+            continue
+        if category == "caveat_or_anomaly" and (
+            _is_solved(line) or _is_green_gate(line) or _is_clock_noise(line)
+        ):
+            # A genuine caveat that also reads like a solved/green/clock line is
+            # quarantined in place, never scrubbed.
+            quarantined.append(
+                {"line": line, "category": category, "reason": "caveat_overlaps_scrub_pattern"}
+            )
+            kept.append(line)
+            caveats.append(line)
+            continue
+        if strip:
+            removed.append({"line": line, "category": category})
+            continue
+        kept.append(line)
+        if category == "caveat_or_anomaly":
+            caveats.append(line)
+    cleaned = "\n".join(kept)
+    if text.endswith("\n") and not cleaned.endswith("\n"):
+        cleaned += "\n"
+    return {
+        "cleaned_text": cleaned,
+        "removed": removed,
+        "removed_count": len(removed),
+        "kept_count": len(kept),
+        "quarantined": quarantined,
+        "quarantined_count": len(quarantined),
+        "caveats_preserved": caveats,
+        "categories": categories,
+        "false_closure_tags": assert_no_false_closure(text),
+    }
+
+
+def filter_open_items(items: Sequence[Any]) -> Dict[str, Any]:
+    """Filter open feedback/watch/blocker lists.
+
+    Solved items, green gates, and clock-only notes are stripped. Any item that
+    carries a protected keyword is kept and recorded under ``quarantined``.
+    """
+    kept: List[Any] = []
+    removed: List[Any] = []
+    quarantined: List[Any] = []
+    for item in items:
+        if isinstance(item, Mapping):
+            text = json.dumps(dict(item), sort_keys=True, default=str)
+        else:
+            text = str(item)
+        category = classify_line(text)
+        protected = contains_protected(text)
+        if category in ("solved_item", "green_gate", "clock_shift_noise"):
+            if protected:
+                kept.append(item)
+                quarantined.append(item)
+            else:
+                removed.append(item)
+            continue
+        if protected:
+            kept.append(item)
+            quarantined.append(item)
+            continue
+        kept.append(item)
+    return {
+        "kept": kept,
+        "removed": removed,
+        "quarantined": quarantined,
+        "kept_count": len(kept),
+        "removed_count": len(removed),
+        "quarantined_count": len(quarantined),
+    }
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    parser = argparse.ArgumentParser(description="SASK report linter and anti-scrub guard")
+    parser.add_argument("--file", default=None, help="Report file to lint (default: stdin)")
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args(list(argv) if argv is not None else None)
+    if args.file:
+        text = Path(args.file).read_text(encoding="utf-8")
+    else:
+        text = sys.stdin.read()
+    result = lint_report(text)
+    if args.json:
+        print(json.dumps(result, indent=2, sort_keys=True, default=str))
+    else:
+        print(result["cleaned_text"])
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

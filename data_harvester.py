@@ -42,7 +42,17 @@ DEFAULT_MAX_CONTEXT_RECORDS = 512
 DEFAULT_SIGNAL_WINDOW = 40
 DEFAULT_UNKNOWN_CEILING = 0.85
 SIGNAL_OUTCOMES = frozenset({"proved", "disproved_with_counterexample"})
-SIGNAL_ORIGINS = ("organic", "dry_run", "seed")
+SIGNAL_ORIGINS = ("organic", "dry_run", "seed", "telemetry")
+# Non-solver runtime telemetry must never count as organic solver abstention.
+NON_SOLVER_RECORD_TYPES = frozenset(
+    {
+        "fence_cache_hit",
+        "fence_audit",
+        "recovery_gap",
+        "relay_heartbeat",
+        "queue_event",
+    }
+)
 ROUTABLE_DISCOVERY_BACKENDS = (
     "stdlib_exact",
     "z3-solver",
@@ -353,6 +363,9 @@ def signal_origin(record: Mapping[str, Any]) -> str:
         reasoning = provenance.get("reasoning")
         if isinstance(reasoning, Mapping) and reasoning.get("dry_run") is True:
             return "dry_run"
+    source_record_type = str(record.get("source_record_type") or "").strip().lower()
+    if record_type in NON_SOLVER_RECORD_TYPES or source_record_type in NON_SOLVER_RECORD_TYPES:
+        return "telemetry"
     explicit = str(record.get("signal_origin") or "").strip().lower()
     if explicit in SIGNAL_ORIGINS:
         return explicit
@@ -655,6 +668,49 @@ class Harvester:
             },
         }
 
+    def _rebuild_origin_windows(self, window: int) -> Dict[str, List[str]]:
+        """Recompute per-origin outcome windows from harvested shards.
+
+        Excludes non-solver telemetry so historical noise never keeps the
+        organic signal monitor falsely starved.
+        """
+        limit = max(1, int(window))
+        windows: Dict[str, List[str]] = {"organic": [], "dry_run": [], "seed": []}
+        try:
+            shards = sorted(self.harvest_dir.glob("shard-*.jsonl"), reverse=True)[:400]
+        except OSError:
+            return windows
+        for shard in shards:
+            if all(len(items) >= limit for items in windows.values()):
+                break
+            try:
+                lines = shard.read_text(encoding="utf-8", errors="replace").splitlines()
+            except OSError:
+                continue
+            for line in reversed(lines):
+                if all(len(items) >= limit for items in windows.values()):
+                    break
+                text = line.strip()
+                if not text:
+                    continue
+                try:
+                    record = json.loads(text)
+                except ValueError:
+                    continue
+                if not isinstance(record, dict):
+                    continue
+                origin = signal_origin(record)
+                if origin not in windows:
+                    continue
+                outcome = record.get("outcome")
+                if outcome is None:
+                    continue
+                if len(windows[origin]) < limit:
+                    windows[origin].append(str(outcome))
+        for key in windows:
+            windows[key].reverse()
+        return windows
+
     def default_stream_paths(self) -> List[Path]:
         paths: List[Path] = []
         ledger = self.repo_root / "cycle_telemetry.jsonl"
@@ -710,6 +766,9 @@ class Harvester:
             ],
             "seed": [str(item) for item in (index.get("seed_outcome_window") or [])],
         }
+        rebuilt = self._rebuild_origin_windows(self.signal_window)
+        if any(rebuilt.get(key) for key in ("organic", "dry_run", "seed")):
+            origin_windows = rebuilt
         origin_counts: Dict[str, int] = {
             str(k): int(v or 0) for k, v in (totals.get("by_origin") or {}).items()
         }
@@ -789,15 +848,15 @@ class Harvester:
                 new_records += 1
                 totals["harvested_records"] = int(totals.get("harvested_records", 0)) + 1
                 outcome = normalized["outcome"]
-                outcome_window.append(str(outcome))
-                if len(outcome_window) > self.signal_window:
-                    outcome_window = outcome_window[-self.signal_window :]
                 origin = str(normalized.get("signal_origin") or signal_origin(normalized))
-                if origin not in origin_windows:
-                    origin = "organic"
-                origin_windows[origin].append(str(outcome))
-                if len(origin_windows[origin]) > self.signal_window:
-                    origin_windows[origin] = origin_windows[origin][-self.signal_window :]
+                normalized["signal_origin"] = origin
+                if origin in origin_windows:
+                    outcome_window.append(str(outcome))
+                    if len(outcome_window) > self.signal_window:
+                        outcome_window = outcome_window[-self.signal_window :]
+                    origin_windows[origin].append(str(outcome))
+                    if len(origin_windows[origin]) > self.signal_window:
+                        origin_windows[origin] = origin_windows[origin][-self.signal_window :]
                 origin_counts[origin] = int(origin_counts.get(origin, 0)) + 1
                 totals["by_origin"] = origin_counts
                 reason = normalized.get("ceiling_reason")

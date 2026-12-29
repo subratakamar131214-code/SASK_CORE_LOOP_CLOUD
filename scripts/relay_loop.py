@@ -380,6 +380,16 @@ def run_shift(
                 print(outcome["stdout"].rstrip())
             if outcome.get("stderr"):
                 print(outcome["stderr"].rstrip(), file=sys.stderr)
+            try:
+                from insider_defect_router import observe_report_output
+
+                observe_report_output(
+                    repo_root,
+                    "\n".join([str(outcome.get("stdout") or ""), str(outcome.get("stderr") or "")]),
+                    apply_surgical=False,
+                )
+            except Exception:
+                pass
 
             should_record = (
                 cycles_run % max(1, int(checkpoint_every)) == 0

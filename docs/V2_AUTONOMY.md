@@ -376,6 +376,46 @@ backends, ephemeral micro-solvers, and registered heavy-solver slots.
   `state/solver_gaps.json` only when headroom and allowlists pass, and heavy
   provisioning requests are rejected inside GitHub CI runners.
 
+## 5.7 Insider defect router, report linter, and memory invariants
+
+`insider_defect_router.py` observes runtime, state, telemetry, and report
+defects each bounded cycle with no external LLM calls.
+
+- **Capture:** bad/inflated closure headers, buried caveats, stale or
+  contradictory messages, repeated solved items, clock/shift noise,
+  `spec_drift`, `translation_semantic_mismatch`, dropped constraints, unit
+  mismatches, counterexample regressions, and `rss_mb_peak` creep (with top
+  driver module attribution).
+- **Dedupe and regression lock:** each defect gets a canonical fingerprint
+  (`canonical_fingerprint`) that strips timestamps and numbers. Repeated
+  active defects are suppressed; already-solved repeats are suppressed. New
+  faults append deterministic check specs to `state/insider_regressions.json`
+  without touching protected suites.
+- **Live surgical updates:** `DefectRouter.observe(..., apply_surgical=True)`
+  routes faults to the surgical upgrader, including self-updates. Allowlisted
+  targets now also include `insider_defect_router`, `report_linter`, and
+  `cycle_telemetry`, whose rule markers (`ROUTER_RULES`, `LINTER_RULES`,
+  `MEMORY_INVARIANTS`) update in place. Shadow vetoes, schema rejects, and
+  post-apply regressions roll back atomically.
+- **Anti-over-scrubbing:** genuine caveats and warnings are quarantined in
+  place with their text preserved, never silently deleted. `report_linter.py`
+  strips solved items, green gates, and clock-only notes but keeps caveats,
+  boundary statuses, and anomalies; `filter_open_items` applies the same rule to
+  open feedback/watch/blocker lists.
+- **Human-task boundary:** blockers that cannot be fixed by code, tests, or
+  solvers (physical hardware validation, external accounts/billing/secrets,
+  legal/policy decisions, real-world actions) are classified
+  `requires_real_human_task` with the exact action needed.
+- **Memory invariants:** `cycle_telemetry.py` bounds per-record steps
+  (`max_steps_per_record`) and compacts the JSONL ledger to the newest
+  `max_ledger_lines` records atomically in place (never deleting or renaming the
+  file). `ledger_invariants` reports the current bounds.
+- **Organic signal accuracy:** `data_harvester.py` classifies non-solver
+  runtime telemetry (`fence_cache_hit`, `fence_audit`, `recovery_gap`, ...) as
+  origin `telemetry`, so it never counts as organic abstention. Per-origin
+  outcome windows are rebuilt from harvested shards, clearing stale noisy
+  windows without rewriting shard files.
+
 ## 6. Public-safety invariants
 
 - `ip_quarantine/`, `artifacts/private_candidates/`, and `sask_v2/state/` are
