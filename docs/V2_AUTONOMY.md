@@ -410,6 +410,17 @@ defects each bounded cycle with no external LLM calls.
   (`max_steps_per_record`) and compacts the JSONL ledger to the newest
   `max_ledger_lines` records atomically in place (never deleting or renaming the
   file). `ledger_invariants` reports the current bounds.
+- **Capability routes:** `solver_registry.OBLIGATION_CAPABILITY_ROUTES` wires all
+  six `python-sat`/`ortools` obligation keys to their real backends with a
+  bounded micro-solver fallback when the package is absent, and both heavy
+  proof keys to explicit unprovisioned-heavy-slot fallback metadata
+  (`unprovisioned_heavy_slot: true`, `external_prover_provisioned: false`,
+  `boundary_status: missing_backend`). `solver_factory.reconcile_gaps` annotates
+  routed fallback gaps, and `DefectRouter.reconcile_closed` clears stale open
+  `missing_backend` defects once the gap is resolved or routed.
+- **Quarantine audit:** `insider_defect_router.py --audit-quarantine` runs a
+  deterministic fixture proving caveats/anomalies are quarantined and preserved
+  by both tools, never converted into `missing_backend` routing entries.
 - **Organic signal accuracy:** `data_harvester.py` classifies non-solver
   runtime telemetry (`fence_cache_hit`, `fence_audit`, `recovery_gap`, ...) as
   origin `telemetry`, so it never counts as organic abstention. Per-origin

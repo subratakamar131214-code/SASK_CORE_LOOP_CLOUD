@@ -2439,6 +2439,272 @@ class TestInsiderDefectRouterAndReportLinter(unittest.TestCase):
         second = bs.drain_organic_signal(self.root, max_tasks=3, cycle=8)
         self.assertFalse(second["ran"])
 
+    def test_all_eight_capability_routes_and_honest_heavy_fallback(self) -> None:
+        expected = {
+            "boolean|cnf_sat": "python-sat",
+            "logic|cnf_sat": "python-sat",
+            "constraint|cp_sat": "ortools",
+            "constraint|integer_linear": "ortools",
+            "optimization|cp_sat": "ortools",
+            "optimization|integer_linear": "ortools",
+            "proof|dependent_type_theory": "coq",
+            "proof|higher_order_logic": "isabelle",
+        }
+        snap = solver_registry.snapshot()
+        routes = {r["key"]: r for r in snap["obligation_capability_routes"]}
+        self.assertEqual(set(routes), set(expected))
+        for key, backend in expected.items():
+            self.assertEqual(routes[key]["backend"], backend)
+            self.assertTrue(routes[key]["capability_wired"])
+            self.assertTrue(routes[key]["fallback_route"])
+            self.assertFalse(routes[key]["available"])
+        for key in (
+            "proof|dependent_type_theory",
+            "proof|higher_order_logic",
+        ):
+            route = routes[key]
+            self.assertTrue(route["unprovisioned_heavy_slot"])
+            self.assertEqual(
+                route["fallback_route"],
+                "unprovisioned_heavy_slot_bounded_micro_solver",
+            )
+            self.assertEqual(route["boundary_status"], "unprovisioned_heavy_slot")
+            self.assertFalse(route["external_prover_provisioned"])
+        for key, backend in expected.items():
+            domain, variant = key.split("|", 1)
+            routed = solver_factory.route_obligation(
+                {
+                    "domain": domain,
+                    "variant": variant,
+                    "kind": "rational_identity",
+                    "lhs": "1/3 + 1/6",
+                    "rhs": "1/2",
+                },
+                repo_root=self.root,
+                cycle=1,
+                runtime_caps={"wall_clock_timeout_seconds": 1.0},
+                headroom={
+                    "free_disk_mb": 15000,
+                    "disk_usage_pct": 20,
+                    "inode_usage_pct": 1,
+                    "storage_pressure_warning": False,
+                },
+            )
+            self.assertEqual(routed["capability_key"], key)
+            self.assertEqual(routed["backend"], backend)
+            self.assertTrue(routed["ok"], routed)
+            self.assertTrue(routed["verified"], routed)
+            self.assertEqual(routed["outcome"], "proved")
+            self.assertEqual(routed["boundary_status"], "bounded_verified")
+            self.assertTrue(routed["micro_solver_fallback_used"])
+            self.assertTrue(routed["missing_backend"])
+            self.assertFalse(routed["backend_available"])
+            self.assertTrue(routed["fallback_route"])
+            self.assertNotIn("+micro_solver_fallback+micro_solver_fallback", routed["route"])
+            if key.startswith("proof|"):
+                self.assertTrue(routed["unprovisioned_heavy_slot"])
+                self.assertFalse(routed["external_prover_provisioned"])
+                self.assertIn("heavy_solver_slot_unavailable", routed["route"])
+                self.assertIn("micro_solver_fallback", routed["route"])
+            serialized = json.dumps(routed)
+            for forbidden in (
+                "100%_proved",
+                "kernel_proved",
+                "physically_proven_without_testing",
+            ):
+                self.assertNotIn(forbidden, serialized)
+
+    def test_router_reconciles_resolved_and_fallback_routed_gaps(self) -> None:
+        gaps = []
+        for key, reason in (
+            ("boolean|cnf_sat", "optional_package_missing:python-sat"),
+            ("logic|cnf_sat", "optional_package_missing:python-sat"),
+            ("constraint|cp_sat", "optional_package_missing:ortools"),
+            ("constraint|integer_linear", "optional_package_missing:ortools"),
+            ("optimization|cp_sat", "optional_package_missing:ortools"),
+            ("optimization|integer_linear", "optional_package_missing:ortools"),
+        ):
+            domain, variant = key.split("|", 1)
+            backend = "python-sat" if domain in ("boolean", "logic") else "ortools"
+            gaps.append(
+                {
+                    "key": key,
+                    "domain": domain,
+                    "variant": variant,
+                    "backend": backend,
+                    "reason": reason,
+                    "resolved": True,
+                    "resolved_reason": "demand_triggered_optional_install",
+                }
+            )
+        for key, backend, tool in (
+            ("proof|dependent_type_theory", "coq", "coqc"),
+            ("proof|higher_order_logic", "isabelle", "isabelle"),
+        ):
+            domain, variant = key.split("|", 1)
+            gaps.append(
+                {
+                    "key": key,
+                    "domain": domain,
+                    "variant": variant,
+                    "backend": backend,
+                    "reason": f"external_toolchain_missing:{tool}",
+                }
+            )
+        gaps.append(
+            {
+                "key": "dimensional_analysis|unit_check",
+                "domain": "dimensional_analysis",
+                "variant": "unit_check",
+                "backend": "pint",
+                "reason": "optional_package_missing:pint",
+            }
+        )
+        gaps.append(
+            {
+                "key": "proof|spec_drift",
+                "domain": "proof",
+                "variant": "spec_drift",
+                "backend": "coq",
+                "reason": "spec_drift_detected",
+            }
+        )
+        gaps_path = self.root / "state" / "solver_gaps.json"
+        gaps_path.write_text(
+            json.dumps({"version": 1, "gaps": gaps}, indent=2), encoding="utf-8"
+        )
+        detected = idr.detect_state_defects(self.root, telemetry_records=[])
+        kinds = {item["kind"] for item in detected}
+        self.assertIn("spec_drift", kinds)
+        missing = [item for item in detected if item["kind"] == "missing_backend"]
+        capability_keys = {
+            "boolean|cnf_sat",
+            "logic|cnf_sat",
+            "constraint|cp_sat",
+            "constraint|integer_linear",
+            "optimization|cp_sat",
+            "optimization|integer_linear",
+            "proof|dependent_type_theory",
+            "proof|higher_order_logic",
+        }
+        self.assertFalse(
+            any(item.get("key") in capability_keys for item in missing), missing
+        )
+        # An unrelated missing package is still reported, not silently absorbed.
+        self.assertEqual(
+            [item.get("key") for item in missing],
+            ["dimensional_analysis|unit_check"],
+        )
+        snap = {
+            "backends": [
+                {
+                    "name": "pint",
+                    "domain": ["dimensional_analysis"],
+                    "variant": ["unit_check"],
+                    "available": False,
+                    "gate_eligible": True,
+                    "maturity_tier": "stable",
+                    "probe": {"kind": "module", "value": "pint"},
+                }
+            ]
+        }
+        reconciled = solver_factory.reconcile_gaps(
+            self.root, registry_snapshot=snap
+        )
+        self.assertIn("proof|dependent_type_theory", reconciled["routed_fallback_gaps"])
+        self.assertIn("proof|higher_order_logic", reconciled["routed_fallback_gaps"])
+        saved = json.loads(gaps_path.read_text("utf-8"))
+        by_key = {g["key"]: g for g in saved["gaps"]}
+        for key in ("proof|dependent_type_theory", "proof|higher_order_logic"):
+            self.assertTrue(by_key[key]["routed_fallback"])
+            self.assertTrue(by_key[key]["capability_wired"])
+            self.assertEqual(by_key[key]["route_status"], "routed_fallback")
+            self.assertTrue(by_key[key]["unprovisioned_heavy_slot"])
+            self.assertFalse(by_key[key]["external_prover_provisioned"])
+            self.assertFalse(by_key[key].get("resolved", False))
+        for key in (
+            "boolean|cnf_sat",
+            "logic|cnf_sat",
+            "constraint|cp_sat",
+            "constraint|integer_linear",
+            "optimization|cp_sat",
+            "optimization|integer_linear",
+        ):
+            self.assertTrue(by_key[key]["resolved"])
+            self.assertTrue(by_key[key]["capability_wired"])
+
+        # Legacy open router entries for all 8 keys clear on reconcile.
+        router = idr.DefectRouter(self.root)
+        legacy = []
+        for key in (
+            "boolean|cnf_sat",
+            "logic|cnf_sat",
+            "constraint|cp_sat",
+            "constraint|integer_linear",
+            "optimization|cp_sat",
+            "optimization|integer_linear",
+            "proof|dependent_type_theory",
+            "proof|higher_order_logic",
+        ):
+            legacy.append(
+                {
+                    "kind": "missing_backend",
+                    "target": "solver_factory",
+                    "key": key,
+                    "detail": f"gap {key}: capability route",
+                }
+            )
+        observed = router.observe(legacy)
+        self.assertEqual(observed["summary"]["open_count"], 8)
+        cleared = router.reconcile_closed(self.root, [])
+        self.assertEqual(cleared["closed_count"], 8)
+        self.assertEqual(router.summary()["open_count"], 0)
+        resolved = json.loads(
+            (self.root / idr.STATE_RELATIVE).read_text("utf-8")
+        )["resolved"]
+        self.assertTrue(
+            all(
+                item.get("resolved_reason")
+                == "routed_via_declared_capability_or_fallback"
+                for item in resolved
+            )
+        )
+
+    def test_quarantine_audit_and_non_suppression_of_genuine_caveats(self) -> None:
+        audit = idr.audit_quarantine()
+        self.assertTrue(audit["ok"], audit)
+        self.assertGreater(audit["lint_quarantined_count"], 0)
+        self.assertGreater(audit["router_quarantined_count"], 0)
+        self.assertEqual(audit["report_misclassified_missing_backend"], 0)
+        self.assertEqual(audit["router_routed_missing_backend"], 0)
+        self.assertTrue(audit["preserved_in_cleaned_text"])
+        router = idr.DefectRouter(self.root)
+        observed = router.observe(
+            [
+                {
+                    "kind": "caveat",
+                    "detail": "missing_backend coqc caveat: unverified anomaly kept",
+                    "preserve_text": "caveat: unverified anomaly kept",
+                    "severity": "warning",
+                },
+                {
+                    "kind": "warning",
+                    "detail": "genuine warning: bounded fallback not proven; missing_backend metadata",
+                    "preserve_text": "genuine warning: bounded fallback not proven",
+                },
+            ]
+        )
+        self.assertEqual(observed["quarantined_count"], 2)
+        self.assertEqual(observed["routed_count"], 0)
+        self.assertEqual(observed["summary"]["quarantine_count"], 2)
+        self.assertFalse(
+            any(item.get("kind") == "missing_backend" for item in observed["routed"])
+        )
+        # Quarantined caveats are preserved verbatim in state, never scrubbed.
+        state_text = (self.root / idr.STATE_RELATIVE).read_text("utf-8")
+        self.assertIn("unverified anomaly kept", state_text)
+        self.assertIn("bounded fallback not proven", state_text)
+
 
 if __name__ == "__main__":
     unittest.main()

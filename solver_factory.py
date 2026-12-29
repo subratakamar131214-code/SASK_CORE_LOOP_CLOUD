@@ -312,6 +312,17 @@ def detect_gaps(
             "reason": diagnostic["root_cause"],
             **diagnostic,
         }
+        capability = solver_registry.obligation_capability(domain, variant, snap)
+        if capability is not None:
+            gap["capability_wired"] = True
+            gap["capability_backend"] = capability.get("backend")
+            gap["fallback_route"] = capability.get("fallback_route")
+            if capability.get("unprovisioned_heavy_slot"):
+                gap["unprovisioned_heavy_slot"] = True
+                gap["external_prover_provisioned"] = False
+                gap["route_status"] = "routed_fallback"
+                gap["routed_fallback"] = True
+                gap["boundary_status"] = "missing_backend"
         reason = str(gap.get("reason") or "")
         if any(reason == f"optional_package_missing:{pkg}" for pkg in DEFERRED_PACKAGES):
             gap["deferred"] = True
@@ -596,12 +607,31 @@ def reconcile_gaps(
     changed = 0
     resolved: List[str] = []
     pending = 0
+    routed_fallback: List[str] = []
     for gap in payload.get("gaps") or []:
         if not isinstance(gap, dict):
             continue
         backend = str(gap.get("backend") or "")
         entry = by_name.get(backend)
         reason = str(gap.get("reason") or "")
+        key = str(gap.get("key") or f"{gap.get('domain')}|{gap.get('variant')}")
+        domain = str(gap.get("domain") or "")
+        variant = str(gap.get("variant") or "")
+        capability = solver_registry.obligation_capability(domain, variant, snap)
+        if capability is not None:
+            gap["capability_wired"] = True
+            gap["capability_backend"] = capability.get("backend")
+            gap["fallback_route"] = capability.get("fallback_route")
+            if capability.get("unprovisioned_heavy_slot"):
+                gap["unprovisioned_heavy_slot"] = True
+                gap["external_prover_provisioned"] = False
+                gap["boundary_status"] = "missing_backend"
+                if not gap.get("routed_fallback"):
+                    gap["routed_fallback"] = True
+                    gap["route_status"] = "routed_fallback"
+                    gap["routed_at"] = now
+                if key not in routed_fallback:
+                    routed_fallback.append(key)
         optional = any(reason == f"optional_package_missing:{pkg}" for pkg in DEFERRED_PACKAGES)
         if optional and entry is not None and entry.get("available"):
             if not gap.get("resolved"):
@@ -610,7 +640,7 @@ def reconcile_gaps(
                 gap["resolved_reason"] = "demand_triggered_optional_install"
                 changed += 1
             gap["deferred"] = False
-            key = str(gap.get("key") or f"{gap.get('domain')}|{gap.get('variant')}")
+            gap["route_status"] = "closed_backend_available"
             if key not in resolved:
                 resolved.append(key)
         elif optional and gap.get("deferred") and not gap.get("resolved"):
@@ -656,6 +686,7 @@ def reconcile_gaps(
     return {
         "changed": changed,
         "resolved_gaps": resolved,
+        "routed_fallback_gaps": routed_fallback,
         "pending_deferred_gaps": pending,
         "resolved": resolved_flag,
         "demand_triggered_installs": installs,
@@ -930,6 +961,17 @@ def route_obligation(
     ).strip().lower()
     if raw_backend in ("true", "yes", "1"):
         raw_backend = ""
+    domain_key = str(data.get("domain") or "").strip().lower()
+    variant_key = str(data.get("variant") or "").strip().lower()
+    capability = (
+        solver_registry.obligation_capability(domain_key, variant_key)
+        if domain_key and variant_key
+        else None
+    )
+    if not raw_backend and capability is not None:
+        raw_backend = str(capability.get("backend") or "").strip().lower()
+        if raw_backend in ("true", "yes", "1"):
+            raw_backend = ""
     backend = solver_registry.resolve_backend_alias(raw_backend) if raw_backend else ""
     slot = solver_registry.heavy_slot_for_backend(raw_backend) if raw_backend else None
     entry = solver_registry.get_backend(backend) if backend else None
@@ -951,6 +993,16 @@ def route_obligation(
         "requested_backend": raw_backend or None,
         "backend": backend or None,
         "route": "unclassified",
+        "capability_key": f"{domain_key}|{variant_key}" if capability is not None else None,
+        "capability_route": dict(capability) if capability is not None else None,
+        "fallback_route": capability.get("fallback_route") if capability is not None else None,
+        "backend_available": bool(available),
+        "missing_backend": False,
+        "unprovisioned_heavy_slot": bool(
+            capability is not None
+            and capability.get("unprovisioned_heavy_slot")
+            and not available
+        ),
         "heavy_slot": dict(slot) if slot is not None else None,
         "heavy_slot_available": bool(slot.get("available")) if slot else None,
         "micro_solver_fallback_used": False,
@@ -999,7 +1051,14 @@ def route_obligation(
                 reason=reason,
                 boundary_status="missing_backend",
                 ceiling_reason="missing_backend",
+                backend_available=False,
+                missing_backend=True,
+                backend_boundary_status="missing_backend",
+                unprovisioned_heavy_slot=True,
+                external_prover_provisioned=False,
             )
+            if not result.get("fallback_route"):
+                result["fallback_route"] = "unprovisioned_heavy_slot_bounded_micro_solver"
             active_or_missing = True
     elif backend and entry is not None and available:
         route_candidates.append("active_backend" if backend in ACTIVE_BACKENDS else "registered_backend")
@@ -1009,8 +1068,18 @@ def route_obligation(
         if result.get("unavailable"):
             result["boundary_status"] = "missing_backend"
             result["ceiling_reason"] = "missing_backend"
+            result["backend_available"] = False
+            result["missing_backend"] = True
+            result["backend_boundary_status"] = "missing_backend"
         elif str(result.get("outcome")) in ("proved", "disproved_with_counterexample"):
-            result.update(ok=True, verified=True, decision="accepted", boundary_status="bounded_verified")
+            result.update(
+                ok=True,
+                verified=True,
+                decision="accepted",
+                boundary_status="bounded_verified",
+                backend_available=True,
+                missing_backend=False,
+            )
         active_or_missing = True
     else:
         diagnostic = classify_gap(
@@ -1025,7 +1094,12 @@ def route_obligation(
             reason=str(diagnostic.get("root_cause") or "missing_backend"),
             boundary_status="missing_backend",
             ceiling_reason="missing_backend",
+            backend_available=False,
+            missing_backend=True,
+            backend_boundary_status="missing_backend",
         )
+        if not result.get("fallback_route") and capability is not None:
+            result["fallback_route"] = capability.get("fallback_route")
         active_or_missing = True
 
     micro_result: Optional[Dict[str, Any]] = None
@@ -1088,11 +1162,16 @@ def route_obligation(
                     ):
                         if key in micro_result:
                             result[key] = micro_result[key]
+                    base_route = str(result.get("route") or "unclassified")
                     result.update(
                         ok=True,
                         verified=True,
                         decision="accepted",
-                        route=f"{result.get('route')}+micro_solver_fallback",
+                        route=(
+                            base_route
+                            if "micro_solver_fallback" in base_route
+                            else f"{base_route}+micro_solver_fallback"
+                        ),
                         unavailable=False,
                     )
                 else:
@@ -1308,6 +1387,9 @@ def facade_snapshot(
         "version": FACADE_VERSION,
         "active_backends": active,
         "heavy_solver_slots": list(snap.get("heavy_solver_slots") or []),
+        "obligation_capability_routes": list(
+            snap.get("obligation_capability_routes") or []
+        ),
         "max_bounded_k": bounded.get("max_bounded_k"),
         "runtime_caps": dict(bounded.get("runtime_caps") or {}),
         "literal_infinite_axes": False,

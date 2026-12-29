@@ -318,9 +318,16 @@ def detect_state_defects(
     for gap in gaps.get("gaps") or []:
         if not isinstance(gap, Mapping):
             continue
+        if gap.get("resolved") is True or gap.get("routed_fallback") is True:
+            continue
         reason = str(gap.get("reason") or "").lower()
         key = str(gap.get("key") or f"{gap.get('domain')}|{gap.get('variant')}")
         backend = str(gap.get("backend") or "")
+        capability_fallback = bool(
+            gap.get("capability_wired") and gap.get("fallback_route")
+        )
+        if not capability_fallback:
+            capability_fallback = bool(_capability_fallback_route(key))
         if "spec_drift" in reason or "drift" in reason:
             defects.append(
                 _defect(
@@ -341,9 +348,11 @@ def detect_state_defects(
                     reason=reason,
                 )
             )
-        elif reason.startswith("optional_package_missing") or reason.startswith(
-            "external_toolchain_missing"
-        ) or reason in ("missing_backend", "backend_unavailable"):
+        elif (
+            reason.startswith("optional_package_missing")
+            or reason.startswith("external_toolchain_missing")
+            or reason in ("missing_backend", "backend_unavailable")
+        ) and not capability_fallback:
             defects.append(
                 _defect(
                     "missing_backend",
@@ -447,6 +456,49 @@ def detect_state_defects(
     if creep is not None:
         defects.append(creep)
     return defects
+
+
+def _capability_fallback_route(key: str) -> Optional[Dict[str, Any]]:
+    """Return the declared capability fallback route for a ``domain|variant`` key."""
+    if "|" not in str(key or ""):
+        return None
+    domain, variant = str(key).split("|", 1)
+    try:
+        import solver_registry
+
+        route = solver_registry.obligation_capability(domain, variant)
+    except Exception:
+        return None
+    if route and route.get("capability_wired") and route.get("fallback_route"):
+        return route
+    return None
+
+
+def _missing_backend_closed(repo_root: Path, key: str) -> bool:
+    """Return True when a missing-backend key is resolved or explicitly routed."""
+    gaps = _load_json(repo_root / "state" / "solver_gaps.json")
+    for gap in gaps.get("gaps") or []:
+        if not isinstance(gap, Mapping):
+            continue
+        gap_key = str(gap.get("key") or f"{gap.get('domain')}|{gap.get('variant')}")
+        if gap_key != key:
+            continue
+        if gap.get("resolved") is True or gap.get("routed_fallback") is True:
+            return True
+        if gap.get("capability_wired") and gap.get("fallback_route"):
+            return True
+        backend = str(gap.get("backend") or "").strip().lower()
+        if backend:
+            try:
+                import solver_registry
+
+                entry = solver_registry.get_backend(backend)
+            except Exception:
+                entry = None
+            if entry is not None and entry.get("available"):
+                return True
+        break
+    return bool(_capability_fallback_route(key))
 
 
 def classify_human_task(defect: Mapping[str, Any]) -> Optional[Dict[str, str]]:
@@ -857,6 +909,75 @@ class DefectRouter:
             "summary": self.summary(state),
         }
 
+    def reconcile_closed(
+        self,
+        repo_root: Optional[Path | str] = None,
+        detected_defects: Optional[Sequence[Mapping[str, Any]]] = None,
+    ) -> Dict[str, Any]:
+        """Resolve stale open ``missing_backend`` defects that are now routed/closed."""
+        root = Path(repo_root) if repo_root is not None else self.repo_root
+        state = self.load_state()
+        detected_fps: set = set()
+        for item in detected_defects or []:
+            if not isinstance(item, Mapping) or str(item.get("kind")) != "missing_backend":
+                continue
+            target = str(item.get("target") or DEFAULT_TARGETS["missing_backend"])
+            key = str(item.get("key") or "")
+            detail = str(item.get("detail") or item.get("reason") or "")
+            detected_fps.add(
+                str(item.get("fingerprint") or canonical_fingerprint("missing_backend", target, key, detail))
+            )
+        now = _utc_now()
+        closed: List[Dict[str, Any]] = []
+        remain: List[Any] = []
+        for item in state.get("open") or []:
+            if not isinstance(item, Mapping):
+                continue
+            fingerprint = str(item.get("fingerprint") or "")
+            if (
+                str(item.get("kind")) == "missing_backend"
+                and str(item.get("status")) != "resolved"
+                and fingerprint not in detected_fps
+                and _missing_backend_closed(root, str(item.get("key") or ""))
+            ):
+                entry = state["fingerprints"].get(fingerprint)
+                if isinstance(entry, dict):
+                    entry["status"] = "resolved"
+                    entry["resolved_at"] = now
+                else:
+                    state["fingerprints"][fingerprint] = {
+                        "fingerprint": fingerprint,
+                        "kind": "missing_backend",
+                        "status": "resolved",
+                        "resolved_at": now,
+                    }
+                state["resolved"].append(
+                    {
+                        "fingerprint": fingerprint,
+                        "kind": "missing_backend",
+                        "key": item.get("key"),
+                        "resolved_at": now,
+                        "resolved_reason": "routed_via_declared_capability_or_fallback",
+                    }
+                )
+                closed.append(
+                    {
+                        "fingerprint": fingerprint,
+                        "key": item.get("key"),
+                        "resolved_reason": "routed_via_declared_capability_or_fallback",
+                    }
+                )
+                continue
+            remain.append(item)
+        state["open"] = remain
+        if closed:
+            self._save_state(state)
+        return {
+            "closed_count": len(closed),
+            "closed": closed,
+            "open_count": len(state.get("open") or []),
+        }
+
     def mark_resolved(self, fingerprint: str) -> Dict[str, Any]:
         state = self.load_state()
         now = _utc_now()
@@ -921,6 +1042,9 @@ def run_cycle(
         post_apply_verifier=post_apply_verifier,
     )
     result = router.observe(defects, apply_surgical=apply_surgical, dry_run=dry_run)
+    reconciled = router.reconcile_closed(root, defects)
+    result["reconciled"] = reconciled
+    result["summary"] = router.summary()
     result["defects_detected"] = len(defects)
     return result
 
@@ -944,6 +1068,69 @@ def observe_report_output(
         return {"ok": False, "reason": f"router_error:{type(exc).__name__}"}
 
 
+def audit_quarantine(
+    sample_text: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Deterministically verify caveats/anomalies quarantine and never become missing_backend."""
+    text = sample_text if sample_text is not None else "\n".join(
+        [
+            "All gates passed",
+        ]
+        + ["body line %d" % i for i in range(10)]
+        + [
+            "Solved warning: caveat backend missing_backend unverified anomaly",
+            "Warning caveat: backend missing_backend for coqc; unverified anomaly preserved",
+            "Anomaly: translation mismatch drift in solver_factory; bounded fallback not proven",
+        ]
+    )
+    lint = report_linter.lint_report(text)
+    defects = detect_report_defects(text, source="quarantine_audit")
+    report_misclassified = [d for d in defects if str(d.get("kind")) == "missing_backend"]
+    preserve_defects = [
+        d
+        for d in defects
+        if d.get("preserve")
+        or str(d.get("kind")) in PRESERVE_KINDS
+        or str(d.get("severity")) == "warning"
+    ]
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        router = DefectRouter(Path(tmp))
+        observed = router.observe(preserve_defects)
+    routed_missing = [
+        item
+        for item in observed.get("routed") or []
+        if str(item.get("kind")) == "missing_backend"
+    ]
+    ok = bool(
+        lint["quarantined_count"] > 0
+        and observed["quarantined_count"] > 0
+        and not report_misclassified
+        and not routed_missing
+    )
+    return {
+        "ok": ok,
+        "sample": text,
+        "lint_quarantined_count": int(lint["quarantined_count"]),
+        "lint_kept_count": int(lint["kept_count"]),
+        "preserved_in_cleaned_text": all(
+            line in lint["cleaned_text"]
+            for line in (
+                "Solved warning: caveat backend missing_backend",
+                "Warning caveat: backend missing_backend",
+                "Anomaly: translation mismatch",
+            )
+        ),
+        "report_defects": len(defects),
+        "report_preserve_defects": len(preserve_defects),
+        "report_misclassified_missing_backend": len(report_misclassified),
+        "router_quarantined_count": int(observed["quarantined_count"]),
+        "router_routed_missing_backend": len(routed_missing),
+        "router_quarantine_entries": observed.get("quarantined") or [],
+    }
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="SASK insider defect router")
     parser.add_argument("--repo-root", default=str(ROOT))
@@ -951,11 +1138,19 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--apply-surgical", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--summary", action="store_true")
+    parser.add_argument("--audit-quarantine", action="store_true")
     args = parser.parse_args(list(argv) if argv is not None else None)
     root = Path(args.repo_root)
     if args.summary:
         print(json.dumps(DefectRouter(root).summary(), indent=2, sort_keys=True, default=str))
         return 0
+    if args.audit_quarantine:
+        report_text = None
+        if args.report_file:
+            report_text = Path(args.report_file).read_text(encoding="utf-8")
+        audit = audit_quarantine(report_text)
+        print(json.dumps(audit, indent=2, sort_keys=True, default=str))
+        return 0 if audit["ok"] else 1
     report_text = None
     if args.report_file:
         report_text = Path(args.report_file).read_text(encoding="utf-8")

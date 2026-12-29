@@ -106,6 +106,66 @@ ALLOWLISTED_SIMULATORS: Dict[str, Dict[str, Any]] = {
         "physical_validation_required": True,
     },
 }
+OBLIGATION_CAPABILITY_ROUTES: Dict[str, Dict[str, Any]] = {
+    "boolean|cnf_sat": {
+        "backend": "python-sat",
+        "slot": "optional_package",
+        "package": "python-sat",
+        "fallback_route": "bounded_micro_solver",
+        "demand_triggered_install": True,
+    },
+    "logic|cnf_sat": {
+        "backend": "python-sat",
+        "slot": "optional_package",
+        "package": "python-sat",
+        "fallback_route": "bounded_micro_solver",
+        "demand_triggered_install": True,
+    },
+    "constraint|cp_sat": {
+        "backend": "ortools",
+        "slot": "optional_package",
+        "package": "ortools",
+        "fallback_route": "bounded_micro_solver",
+        "demand_triggered_install": True,
+    },
+    "constraint|integer_linear": {
+        "backend": "ortools",
+        "slot": "optional_package",
+        "package": "ortools",
+        "fallback_route": "bounded_micro_solver",
+        "demand_triggered_install": True,
+    },
+    "optimization|cp_sat": {
+        "backend": "ortools",
+        "slot": "optional_package",
+        "package": "ortools",
+        "fallback_route": "bounded_micro_solver",
+        "demand_triggered_install": True,
+    },
+    "optimization|integer_linear": {
+        "backend": "ortools",
+        "slot": "optional_package",
+        "package": "ortools",
+        "fallback_route": "bounded_micro_solver",
+        "demand_triggered_install": True,
+    },
+    "proof|dependent_type_theory": {
+        "backend": "coq",
+        "slot": "heavy_prover_slot",
+        "slot_name": "coqc",
+        "external_prover": "coqc",
+        "fallback_route": "unprovisioned_heavy_slot_bounded_micro_solver",
+        "demand_triggered_install": False,
+    },
+    "proof|higher_order_logic": {
+        "backend": "isabelle",
+        "slot": "heavy_prover_slot",
+        "slot_name": "isabelle",
+        "external_prover": "isabelle",
+        "fallback_route": "unprovisioned_heavy_slot_bounded_micro_solver",
+        "demand_triggered_install": False,
+    },
+}
 HEAVY_PROVER_SPECS: Tuple[Dict[str, Any], ...] = (
     {
         "slot": "coqc",
@@ -574,6 +634,90 @@ def heavy_slot_for_backend(name: str) -> Optional[Dict[str, Any]]:
     return None
 
 
+def obligation_capability(
+    domain: str,
+    variant: str,
+    registry_snapshot: Optional[Mapping[str, Any]] = None,
+) -> Optional[Dict[str, Any]]:
+    """Describe the declared backend and bounded fallback for a capability key."""
+    key = f"{str(domain or '').strip().lower()}|{str(variant or '').strip().lower()}"
+    spec = OBLIGATION_CAPABILITY_ROUTES.get(key)
+    if spec is None:
+        return None
+    snap = dict(registry_snapshot or {})
+    entries = {
+        str(entry.get("name")): dict(entry)
+        for entry in (snap.get("backends") or [])
+        if isinstance(entry, Mapping)
+    }
+    if not entries:
+        entries = {str(entry.get("name")): entry for entry in registry_entries()}
+    slots = {
+        str(slot.get("slot")): dict(slot)
+        for slot in (snap.get("heavy_solver_slots") or [])
+        if isinstance(slot, Mapping)
+    }
+    if not slots:
+        slots = {str(slot.get("slot")): slot for slot in heavy_solver_slots()}
+    backend = str(spec.get("backend"))
+    entry = entries.get(backend) or {}
+    slot: Optional[Dict[str, Any]] = None
+    if spec.get("slot") == "heavy_prover_slot":
+        slot_name = str(spec.get("slot_name") or "")
+        slot = slots.get(slot_name)
+        if slot is None:
+            found = heavy_slot_for_backend(backend)
+            if found is not None:
+                slot = slots.get(str(found.get("slot"))) or found
+        available = bool(slot.get("available")) if slot is not None else bool(entry.get("available"))
+    else:
+        available = bool(entry.get("available"))
+    wired = bool(available) or bool(spec.get("fallback_route"))
+    route: Dict[str, Any] = {
+        "key": key,
+        "domain": key.split("|", 1)[0],
+        "variant": key.split("|", 1)[1],
+        "backend": backend,
+        "slot": str(spec.get("slot") or ""),
+        "slot_name": spec.get("slot_name"),
+        "package": spec.get("package"),
+        "external_prover": spec.get("external_prover"),
+        "available": available,
+        "capability_wired": wired,
+        "demand_triggered_install": bool(spec.get("demand_triggered_install", False)),
+        "fallback_route": spec.get("fallback_route"),
+        "unprovisioned_heavy_slot": bool(
+            spec.get("slot") == "heavy_prover_slot" and not available
+        ),
+        "external_prover_provisioned": bool(available)
+        if spec.get("slot") == "heavy_prover_slot"
+        else None,
+        "boundary_status": (
+            "bounded_verified"
+            if available
+            else (
+                "unprovisioned_heavy_slot"
+                if spec.get("slot") == "heavy_prover_slot"
+                else "missing_backend"
+            )
+        ),
+    }
+    return route
+
+
+def capability_routes(
+    registry_snapshot: Optional[Mapping[str, Any]] = None,
+) -> List[Dict[str, Any]]:
+    """Return the declared capability-key route table with live availability."""
+    routes: List[Dict[str, Any]] = []
+    for key in sorted(OBLIGATION_CAPABILITY_ROUTES):
+        domain, variant = key.split("|", 1)
+        route = obligation_capability(domain, variant, registry_snapshot)
+        if route is not None:
+            routes.append(route)
+    return routes
+
+
 def get_backend(name: str) -> Optional[Dict[str, Any]]:
     target = resolve_backend_alias(name)
     for entry in registry_entries():
@@ -649,6 +793,12 @@ def snapshot() -> Dict[str, Any]:
         "available": available_backends(),
         "gate_eligible_available": available_backends(gate_eligible_only=True),
         "heavy_solver_slots": heavy_solver_slots(),
+        "obligation_capability_routes": capability_routes(
+            {
+                "backends": entries,
+                "heavy_solver_slots": heavy_solver_slots(),
+            }
+        ),
         "heavy_slot_aliases": dict(HEAVY_SLOT_ALIASES),
         "simulator_env_flag": SIMULATOR_ENV_FLAG,
         "metadata_valid": not problems,
