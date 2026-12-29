@@ -411,6 +411,12 @@ class EngineeringEngine:
                 maybe_compact_ledger(ledger)
             except Exception:
                 pass
+            try:
+                from insider_defect_router import observe_report_output
+
+                observe_report_output(self.repo_root, "")
+            except Exception:
+                pass
         except OSError:
             self.silent_fallbacks.append("telemetry_write_failed")
             return None
