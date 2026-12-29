@@ -307,6 +307,43 @@ touching shared state first. It is bounded and counterexample-checked:
   Any remaining `blind_spot_status` is one of `untested_regime`,
   `noise_bound`, or `boundary_status`.
 
+## 5.5 Minimal ephemeral micro-solvers
+
+`micro_solver.py` covers bounded, concrete obligations that hit a `coqc` /
+`lean` / `isabelle` or other missing-backend gap without downloading heavy
+external provers. Supported bounded kinds are exact rational identities,
+linear equations and finite-domain exhaust checks.
+
+- **Sandboxed synthesis and execution:** a small stdlib-only Python checker is
+  synthesized deterministically, written into an isolated temporary scratch
+  directory, executed once with a timeout, CPU/memory caps and a sanitized
+  environment, then deleted. The source is never persisted unless the
+  capability is later promoted.
+- **Verifiable artifact on every run:** accepted results carry a concrete
+  witness, a counterexample, a complete finite-domain exhaust record, or a
+  cross-check against active `translation_parity.py` evaluators. The parent
+  process re-checks the artifact independently.
+- **Anti-cheating self-audit:** static checks reject hardcoded expected
+  outputs, dropped constraints, trivial assertions, forbidden tags and
+  network/file-access imports. Runtime mismatches against independent checks or
+  active backends are quarantined.
+- **Burn-after-use vs. baked promotion:** verified hits go through
+  `working_set.py` and enter `state/baked_working_set.json` only after `N`
+  verified hits, semantic-drift checks and paired smoke/parity checks. The
+  capability tracks `hit_count`, `counterexample_regressions` and `parity_ok`.
+  Eviction leaves only a digest for anti-thrash cooldown and never mutates the
+  adapter rollback pointer.
+- **Honest boundaries and gaps:** results emit `micro_solver_bounded`,
+  `witness_checked`, `boundary_status` and `physical_validation_required` where
+  applicable; they never claim `kernel_proved` or `100%_proved`.
+  `state/solver_gaps.json` records `micro_solver_fallback_used: true` and keeps
+  `coqc` / `lean` / `isabelle` marked unprovisioned. The heavy-install
+  escalation counter increments only when a task explicitly requires a
+  kernel-checked proof beyond micro-solver bounds.
+
+`scripts/seed_signal_tasks.py` invokes the micro-solver fallback when a task's
+declared backend is unavailable.
+
 ## 6. Public-safety invariants
 
 - `ip_quarantine/`, `artifacts/private_candidates/`, and `sask_v2/state/` are

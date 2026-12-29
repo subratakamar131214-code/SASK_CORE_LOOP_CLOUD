@@ -89,6 +89,13 @@ EXTENDED_KEYS = (
     "shadow_last_veto_reason",
     "shadow_last_discard_reason",
     "shadow_last_blind_spot_status",
+    "micro_solver_fallback_used",
+    "micro_solver_ephemeral_created",
+    "micro_solver_ephemeral_destroyed",
+    "micro_solver_promoted_baked",
+    "micro_solver_quarantined",
+    "micro_solver_rejected",
+    "micro_solver_assurance_tags",
 )
 
 
@@ -224,6 +231,21 @@ def collect_extended_telemetry(
         shadow = shadow_lane.summary(root)
     except Exception:
         shadow = {}
+    micro_state = _read_json(root / "state" / "micro_solver_state.json")
+    micro_counters = (
+        micro_state.get("counters")
+        if isinstance(micro_state.get("counters"), dict)
+        else {}
+    )
+    micro_tags = (
+        micro_state.get("assurance_tags_emitted")
+        if isinstance(micro_state.get("assurance_tags_emitted"), dict)
+        else {}
+    )
+    micro_fallback_used = bool(gap_state.get("micro_solver_fallback_used", False)) or any(
+        isinstance(gap, dict) and bool(gap.get("micro_solver_fallback_used"))
+        for gap in gaps
+    )
     escalation_pending = 0
     optional_missing = set(str(x) for x in (headroom.get("optional_missing") or []))
     if "python-sat" in optional_missing:
@@ -333,6 +355,17 @@ def collect_extended_telemetry(
         "shadow_last_veto_reason": shadow.get("last_veto_reason"),
         "shadow_last_discard_reason": shadow.get("last_discard_reason"),
         "shadow_last_blind_spot_status": shadow.get("last_blind_spot_status"),
+        "micro_solver_fallback_used": micro_fallback_used,
+        "micro_solver_ephemeral_created": int(micro_counters.get("ephemeral_created", 0) or 0),
+        "micro_solver_ephemeral_destroyed": int(
+            micro_counters.get("ephemeral_destroyed", 0) or 0
+        ),
+        "micro_solver_promoted_baked": int(working.get("baked_slots", 0) or 0),
+        "micro_solver_quarantined": int(micro_counters.get("quarantined", 0) or 0),
+        "micro_solver_rejected": int(micro_counters.get("rejected", 0) or 0),
+        "micro_solver_assurance_tags": {
+            str(k): int(v or 0) for k, v in micro_tags.items()
+        },
     }
 
 

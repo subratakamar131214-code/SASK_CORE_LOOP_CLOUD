@@ -476,6 +476,7 @@ def run_seed(
             "backend": backend,
             "task_family": task.get("family"),
         }
+        micro_fallback_verified = False
         if not available:
             result = {
                 "outcome": "out_of_fragment",
@@ -484,10 +485,47 @@ def run_seed(
             }
             if backend not in unavailable_backends:
                 unavailable_backends.append(backend)
+            # Bounded micro-solver fallback instead of downloading heavy provers.
+            micro_result = None
+            try:
+                import micro_solver
+
+                obligation = {**task, "backend": backend, "missing_backend": True}
+                micro_result = micro_solver.solve_obligation(
+                    obligation, repo_root=repo_root, cycle=cycle
+                )
+            except Exception:
+                micro_result = None
+            if micro_result and micro_result.get("verified"):
+                micro_fallback_verified = True
+                result = {
+                    "outcome": micro_result["outcome"],
+                    "witness": micro_result.get("witness"),
+                    "counterexample": micro_result.get("counterexample"),
+                    "exhaust": micro_result.get("exhaust"),
+                    "reason": "micro_solver_fallback",
+                    "micro_solver_fallback_used": True,
+                    "micro_solver_bounded": True,
+                    "assurance_tags": list(micro_result.get("assurance_tags") or []),
+                    "witness_checked": bool(micro_result.get("witness_checked")),
+                    "boundary_status": micro_result.get("boundary_status"),
+                    "physical_validation_required": bool(
+                        micro_result.get("physical_validation_required")
+                    ),
+                }
+            elif micro_result:
+                result["micro_solver_fallback_used"] = True
+                result["micro_solver_bounded"] = bool(
+                    micro_result.get("micro_solver_bounded")
+                )
+                result["boundary_status"] = micro_result.get("boundary_status")
+                result["micro_solver_reason"] = micro_result.get("reason")
         else:
             result = evaluate_task(task)
         result = ceiling_contract.apply_ceiling(
-            result, backend_available=available, backend=backend
+            result,
+            backend_available=available or micro_fallback_verified,
+            backend=backend,
         )
         capability = _capability_for_task(
             task, base, promotable=not bool(result.get("unavailable"))

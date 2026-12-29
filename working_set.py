@@ -58,6 +58,7 @@ DEFAULT_COUNTERS: Dict[str, int] = {
     "blocked_capacity_promotions": 0,
     "blocked_cooldown_promotions": 0,
     "blocked_drift_evictions": 0,
+    "quarantined_candidates": 0,
 }
 
 VOLATILE_KEYS = frozenset(
@@ -394,6 +395,18 @@ class WorkingSetManager:
             if "translation_semantic_mismatch" not in violations:
                 violations.append("translation_semantic_mismatch")
 
+        regressions = capability.get("counterexample_regressions")
+        if regressions is not None:
+            try:
+                if int(regressions) > 0:
+                    violations.append("counterexample_regression")
+            except (TypeError, ValueError):
+                violations.append("invalid_counterexample_regressions")
+        if capability.get("parity_ok") is False:
+            violations.append("parity_mismatch")
+        if capability.get("paired_parity_ok") is False:
+            violations.append("paired_parity_failed")
+
         return {
             "ok": not violations,
             "violations": violations,
@@ -646,6 +659,14 @@ class WorkingSetManager:
             "promoted_cycle": int(cycle),
             "promoted_at": _utc_now(),
         }
+        for extra_key in (
+            "counterexample_regressions",
+            "parity_ok",
+            "paired_parity_ok",
+            "micro_solver_bounded",
+        ):
+            if extra_key in capability:
+                entry[extra_key] = capability[extra_key]
         self.state["baked"][signature] = entry
         self._counter("promotions")
         self.save(cycle)
@@ -708,6 +729,41 @@ class WorkingSetManager:
         elif reason == "capacity":
             self._counter("capacity_evictions")
         return True
+
+    def quarantine(
+        self,
+        capability: Mapping[str, Any],
+        cycle: int,
+        violations: list[str],
+        *,
+        reason: str = "quarantined",
+    ) -> Dict[str, Any]:
+        """Record a rejected/dishonest candidate without baking it."""
+        signature = capability_signature(capability)
+        digest = content_digest(capability)
+        self._counter("quarantined_candidates")
+        self.state["quarantined"].append(
+            {
+                "signature": signature,
+                "digest": digest,
+                "capability_id": capability.get("id") or capability.get("name"),
+                "violations": [str(v) for v in violations],
+                "operation": "quarantine",
+                "reason": str(reason),
+                "cycle": int(cycle),
+                "at": _utc_now(),
+            }
+        )
+        self.save(cycle)
+        return {
+            "quarantined": True,
+            "signature": signature,
+            "digest": digest,
+            "violations": [str(v) for v in violations],
+            "reason": str(reason),
+            "baked_slots": len(self.state["baked"]),
+            "quarantined_count": len(self.state["quarantined"]),
+        }
 
     def evict(self, signature: str, cycle: int, *, reason: str = "manual") -> Dict[str, Any]:
         ok = self._evict_entry(signature, cycle, reason=reason)
@@ -867,6 +923,7 @@ class WorkingSetManager:
             "blocked_capacity_promotions": int(counters.get("blocked_capacity_promotions", 0)),
             "blocked_cooldown_promotions": int(counters.get("blocked_cooldown_promotions", 0)),
             "blocked_drift_evictions": int(counters.get("blocked_drift_evictions", 0)),
+            "quarantined_candidates": int(counters.get("quarantined_candidates", 0)),
             "cooldown_digest_count": len(self.state.get("cooldown_digests") or {}),
             "quarantined_count": len(self.state.get("quarantined") or []),
             "quarantined_violations": sorted(

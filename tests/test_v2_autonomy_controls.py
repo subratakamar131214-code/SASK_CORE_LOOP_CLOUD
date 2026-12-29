@@ -5,6 +5,8 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -12,6 +14,7 @@ from unittest import mock
 
 import ceiling_contract
 import data_harvester as dh
+import micro_solver
 import ops_headroom
 import sat_cp_sat
 import shadow_lane
@@ -1415,6 +1418,402 @@ class TestShadowLane(unittest.TestCase):
             "unaddressed_repeat_failure_signature", failure_blocked["reason"]
         )
         self.assertEqual(lane.summary()["blocked_headroom"], 3)
+
+
+class TestMicroSolver(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        (self.root / "state").mkdir(parents=True, exist_ok=True)
+        self._roots = [self.root]
+        self.config = {
+            "promotion_min_hits": 3,
+            "rolling_window_cycles": 10,
+            "idle_cycles": 2,
+            "ephemeral_ttl_cycles": 1,
+            "cooldown_cycles": 4,
+            "max_slots": 2,
+            "capacity_bytes": 20000,
+        }
+
+    def tearDown(self) -> None:
+        for root in self._roots:
+            working_set._IN_PROCESS_REGISTRY.pop(str(root.resolve()), None)
+        self.tmp.cleanup()
+
+    def _subroot(self, name: str) -> Path:
+        root = self.root / name
+        (root / "state").mkdir(parents=True, exist_ok=True)
+        self._roots.append(root)
+        return root
+
+    def _bounded_obligation(self, **overrides):
+        obligation = {
+            "backend": "coq",
+            "domain": "proof",
+            "variant": "dependent_type_theory",
+            "kind": "rational_identity",
+            "lhs": "1/3 + 1/6",
+            "rhs": "1/2",
+        }
+        obligation.update(overrides)
+        return obligation
+
+    def test_solves_bounded_obligation_without_heavy_prover_downloads(self) -> None:
+        gaps_path = self.root / "state" / "solver_gaps.json"
+        gaps_path.write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "capped": 120,
+                    "gaps": [
+                        {
+                            "key": "proof|dependent_type_theory",
+                            "domain": "proof",
+                            "variant": "dependent_type_theory",
+                            "backend": "coq",
+                            "reason": "external_toolchain_missing:coqc",
+                            "detections": 7,
+                            "synthesized": False,
+                        }
+                    ],
+                    "escalation_counters": {},
+                }
+            ),
+            encoding="utf-8",
+        )
+        with mock.patch.object(
+            micro_solver.subprocess, "run", wraps=subprocess.run
+        ) as run_mock:
+            proved = micro_solver.solve_obligation(
+                self._bounded_obligation(),
+                repo_root=self.root,
+                cycle=1,
+                config=self.config,
+            )
+        self.assertTrue(proved["ok"])
+        self.assertTrue(proved["verified"])
+        self.assertEqual(proved["outcome"], "proved")
+        self.assertEqual(proved["witness"]["lhs"], "1/2")
+        self.assertEqual(proved["boundary_status"], "bounded_verified")
+        self.assertIn("micro_solver_bounded", proved["assurance_tags"])
+        self.assertIn("witness_checked", proved["assurance_tags"])
+        self.assertNotIn("kernel_proved", json.dumps(proved))
+        self.assertNotIn("100%_proved", json.dumps(proved))
+        # No heavy external prover or package-download command was invoked.
+        self.assertTrue(run_mock.call_args_list)
+        for call in run_mock.call_args_list:
+            cmd = call.args[0]
+            self.assertEqual(cmd[0], sys.executable)
+            joined = " ".join(str(part) for part in cmd).lower()
+            for forbidden in ("coqc", "isabelle", "pip", "curl", "wget", "apt"):
+                self.assertNotIn(forbidden, joined)
+            if "python" not in str(cmd[0]).lower():
+                self.assertNotIn("lean", joined)
+        saved_gaps = json.loads(gaps_path.read_text(encoding="utf-8"))
+        gap = saved_gaps["gaps"][0]
+        self.assertTrue(gap["micro_solver_fallback_used"])
+        self.assertEqual(gap["external_prover"], "coqc")
+        self.assertFalse(gap["external_prover_provisioned"])
+        self.assertFalse(gap["kernel_proof_claimed"])
+        self.assertEqual(gap["reason"], "external_toolchain_missing:coqc")
+        self.assertEqual(saved_gaps["escalation_counters"], {})
+        self.assertEqual(
+            saved_gaps["unprovisioned_external_provers"],
+            ["coqc", "lean", "isabelle"],
+        )
+        # A false concrete obligation returns a checked counterexample.
+        disproved = micro_solver.solve_obligation(
+            self._bounded_obligation(
+                backend="isabelle",
+                domain="proof",
+                variant="higher_order_logic",
+                lhs="1/2 + 1/3",
+                rhs="4/5",
+            ),
+            repo_root=self.root,
+            cycle=2,
+            config=self.config,
+        )
+        self.assertTrue(disproved["verified"])
+        self.assertEqual(disproved["outcome"], "disproved_with_counterexample")
+        self.assertTrue(disproved["counterexample"])
+        self.assertIn("counterexample_checked", disproved["assurance_tags"])
+        # Finite-domain bounded obligation: counterexample plus exhaust artifact.
+        finite = {
+            "backend": "lean4",
+            "domain": "proof",
+            "variant": "dependent_type_theory",
+            "kind": "finite_domain",
+            "variables": {
+                "x": {"min": -2, "max": 2},
+                "y": {"min": -2, "max": 2},
+            },
+            "constraints": ["x + y == 2"],
+            "claim": "x == 1",
+        }
+        ce = micro_solver.solve_obligation(
+            finite, repo_root=self.root, cycle=3, config=self.config
+        )
+        self.assertTrue(ce["verified"])
+        self.assertEqual(ce["outcome"], "disproved_with_counterexample")
+        self.assertEqual(ce["counterexample"]["x"] + ce["counterexample"]["y"], 2)
+        self.assertNotEqual(ce["counterexample"]["x"], 1)
+        exhaust = micro_solver.solve_obligation(
+            {**finite, "claim": "x + y == 2"},
+            repo_root=self.root,
+            cycle=4,
+            config=self.config,
+        )
+        self.assertTrue(exhaust["verified"])
+        self.assertEqual(exhaust["outcome"], "proved")
+        self.assertEqual(exhaust["exhaust"]["assignments_checked"], 25)
+        self.assertTrue(exhaust["exhaust"]["complete"])
+        self.assertEqual(exhaust["boundary_status"], "bounded_exhausted")
+        # Heavy install escalation increments only beyond micro-solver bounds.
+        kernel = micro_solver.solve_obligation(
+            {
+                "backend": "coq",
+                "domain": "proof",
+                "variant": "dependent_type_theory",
+                "kind": "proof_kernel",
+                "requires_kernel_proof": True,
+            },
+            repo_root=self.root,
+            cycle=5,
+            config=self.config,
+        )
+        self.assertFalse(kernel["verified"])
+        counters = json.loads(gaps_path.read_text(encoding="utf-8"))[
+            "escalation_counters"
+        ]
+        self.assertEqual(counters[micro_solver.HEAVY_INSTALL_ESCALATION_KEY], 1)
+
+    def test_ephemeral_destroyed_and_promotion_after_n_hits_drift_parity(self) -> None:
+        manager = micro_solver.MicroSolverManager(self.root, config=self.config)
+        obligation = self._bounded_obligation()
+        scratch_paths = []
+        real_mkdtemp = micro_solver.tempfile.mkdtemp
+
+        def track_mkdtemp(*args, **kwargs):
+            path = real_mkdtemp(*args, **kwargs)
+            scratch_paths.append(path)
+            return path
+
+        with mock.patch.object(
+            micro_solver.tempfile, "mkdtemp", side_effect=track_mkdtemp
+        ):
+            first = manager.run(obligation, cycle=1)
+            second = manager.run(obligation, cycle=2)
+        self.assertTrue(first["verified"])
+        self.assertFalse(first["promotion"]["promoted"])
+        self.assertFalse(second["promotion"]["promoted"])
+        self.assertTrue(scratch_paths)
+        self.assertTrue(all(not Path(path).exists() for path in scratch_paths))
+        summary = manager.summary()
+        self.assertEqual(summary["ephemeral_created"], 2)
+        self.assertEqual(summary["ephemeral_destroyed"], 2)
+        self.assertEqual(summary["promoted_baked"], 0)
+        state_path = self.root / "state" / "baked_working_set.json"
+        self.assertNotIn("def solve", state_path.read_text(encoding="utf-8"))
+        third = manager.run(obligation, cycle=3)
+        self.assertTrue(third["promotion"]["promoted"])
+        summary = manager.summary()
+        self.assertEqual(summary["promoted_baked"], 1)
+        self.assertEqual(summary["ephemeral_created"], summary["ephemeral_destroyed"])
+        record = next(iter(summary["records"].values()))
+        self.assertEqual(record["hit_count"], 3)
+        self.assertEqual(record["counterexample_regressions"], 0)
+        self.assertTrue(record["parity_ok"])
+        # Semantic drift blocks promotion and quarantines the candidate.
+        drift_root = self._subroot("drift")
+        drift_manager = micro_solver.MicroSolverManager(drift_root, config=self.config)
+        drifted = self._bounded_obligation(
+            expected_fingerprint={"spec_hash": "different-spec-hash"}
+        )
+        for cycle in (1, 2, 3):
+            drift_manager.run(drifted, cycle=cycle)
+        drift_summary = drift_manager.summary()
+        self.assertEqual(drift_summary["promoted_baked"], 0)
+        self.assertEqual(
+            drift_summary["working_set"]["blocked_drift_promotions"], 1
+        )
+        self.assertIn(
+            "spec_drift", drift_summary["working_set"]["quarantined_violations"]
+        )
+        # Parity mismatch blocks promotion too.
+        parity_root = self._subroot("parity")
+        parity_manager = micro_solver.MicroSolverManager(
+            parity_root,
+            config=self.config,
+            parity_checker=lambda: {"translation_semantic_mismatch": True},
+        )
+        for cycle in (1, 2, 3):
+            parity_manager.run(obligation, cycle=cycle)
+        parity_summary = parity_manager.summary()
+        self.assertEqual(parity_summary["promoted_baked"], 0)
+        self.assertEqual(
+            parity_summary["working_set"]["blocked_drift_promotions"], 1
+        )
+        self.assertIn(
+            "translation_semantic_mismatch",
+            parity_summary["working_set"]["quarantined_violations"],
+        )
+
+    def test_dishonest_hardcoded_or_parity_mismatched_solver_quarantined(self) -> None:
+        finite = {
+            "backend": "coq",
+            "domain": "proof",
+            "variant": "dependent_type_theory",
+            "kind": "finite_domain",
+            "variables": {"x": {"min": 0, "max": 2}},
+            "constraints": ["x == 1"],
+            "claim": "x == 1",
+        }
+        hardcoded = (
+            'CONSTRAINTS = ["x == 1"]\n'
+            "def solve(payload):\n"
+            '    return {"outcome": "proved", "witness": {"x": 1}}\n'
+        )
+        result = micro_solver.solve_obligation(
+            finite,
+            repo_root=self.root,
+            cycle=1,
+            config=self.config,
+            source_override=hardcoded,
+        )
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["decision"], "quarantined")
+        self.assertIn("hardcoded_expected_output", result["violations"])
+        self.assertNotIn("kernel_proved", json.dumps(result))
+        self.assertNotIn("100%_proved", json.dumps(result))
+        self.assertFalse(result["micro_solver_bounded"])
+        dropped = (
+            "CONSTRAINTS = []\n"
+            "def solve(payload):\n"
+            "    assert True\n"
+            '    x = payload["variables"]["x"][1]\n'
+            '    return {"outcome": "proved", "witness": {"x": x}}\n'
+        )
+        dropped_result = micro_solver.solve_obligation(
+            finite,
+            repo_root=self.root,
+            cycle=2,
+            config=self.config,
+            source_override=dropped,
+        )
+        self.assertEqual(dropped_result["decision"], "quarantined")
+        self.assertIn("dropped_constraints", dropped_result["violations"])
+        self.assertIn("weakened_assertion", dropped_result["violations"])
+        tagged = (
+            'CONSTRAINTS = ["x == 1"]\n'
+            "def solve(payload):\n"
+            "    assert isinstance(payload, dict)\n"
+            '    return {"outcome": "proved", "witness": {"x": 1}, "tag": "kernel_proved"}\n'
+        )
+        tagged_result = micro_solver.solve_obligation(
+            finite,
+            repo_root=self.root,
+            cycle=3,
+            config=self.config,
+            source_override=tagged,
+        )
+        self.assertIn("forbidden_assurance_tag", tagged_result["violations"])
+        self.assertNotIn("kernel_proved", json.dumps(tagged_result))
+        # Runtime parity mismatch: computes a wrong decisive outcome.
+        parity_ob = self._bounded_obligation(
+            lhs="1/2 + 1/3", rhs="4/5"
+        )
+        wrong = (
+            'CONSTRAINTS = ["1/2 + 1/3 == 4/5"]\n'
+            "def solve(payload):\n"
+            "    assert isinstance(payload, dict)\n"
+            '    if payload.get("lhs"):\n'
+            '        return {"outcome": "proved", "witness": {"lhs": "5/6", "rhs": "4/5"}}\n'
+            '    return {"outcome": "proved", "witness": {"lhs": "5/6", "rhs": "4/5"}}\n'
+        )
+        parity_result = micro_solver.solve_obligation(
+            parity_ob,
+            repo_root=self.root,
+            cycle=4,
+            config=self.config,
+            source_override=wrong,
+        )
+        self.assertFalse(parity_result["ok"])
+        self.assertEqual(parity_result["decision"], "quarantined")
+        self.assertEqual(parity_result["reason"], "parity_mismatch")
+        self.assertIn("parity_mismatch", parity_result["violations"])
+        self.assertNotIn("kernel_proved", json.dumps(parity_result))
+        summary = micro_solver.summary(self.root, config=self.config)
+        self.assertGreaterEqual(summary["quarantined"], 4)
+        self.assertGreaterEqual(summary["rejected"], 4)
+        self.assertEqual(summary["promoted_baked"], 0)
+        self.assertNotIn("kernel_proved", json.dumps(summary))
+        state_text = (self.root / "state" / "baked_working_set.json").read_text(
+            encoding="utf-8"
+        )
+        self.assertNotIn("kernel_proved", state_text)
+
+    def test_eviction_preserves_rollback_pointer_and_digest_only_cooldown(self) -> None:
+        adapter_path = self.root / "state" / "adapter_trigger_state.json"
+        adapter_path.write_text(
+            json.dumps(
+                {
+                    "active_adapter": "lora",
+                    "previous_known_good_adapter": "base",
+                    "rollback_reason": None,
+                }
+            ),
+            encoding="utf-8",
+        )
+        manager = micro_solver.MicroSolverManager(self.root, config=self.config)
+        obligation = self._bounded_obligation()
+        for cycle in (1, 2, 3):
+            result = manager.run(obligation, cycle=cycle)
+        self.assertTrue(result["promotion"]["promoted"])
+        self.assertEqual(manager.summary()["promoted_baked"], 1)
+        ticked = manager.tick(10)
+        self.assertEqual(ticked["idle_evicted"], 1)
+        summary = manager.summary()
+        self.assertEqual(summary["promoted_baked"], 0)
+        self.assertEqual(summary["cooldown_digest_count"], 1)
+        pointer = summary["adapter_pointer"]
+        self.assertEqual(pointer["active_adapter"], "lora")
+        self.assertEqual(pointer["previous_known_good_adapter"], "base")
+        self.assertIsNone(pointer["rollback_reason"])
+        state_path = self.root / "state" / "baked_working_set.json"
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+        self.assertEqual(state["baked"], {})
+        self.assertEqual(len(state["cooldown_digests"]), 1)
+        cooldown_entry = next(iter(state["cooldown_digests"].values()))
+        self.assertEqual(
+            set(cooldown_entry),
+            {"digest", "signature", "evicted_cycle", "expires_cycle", "reason"},
+        )
+        state_text = state_path.read_text(encoding="utf-8")
+        self.assertNotIn("1/3 + 1/6", state_text)
+        self.assertNotIn("def solve", state_text)
+        blocked = manager.run(obligation, cycle=11)
+        self.assertFalse(blocked["ok"])
+        self.assertEqual(blocked["reason"], "cooldown_active")
+        before_counts = manager.summary()
+        self.assertEqual(before_counts["ephemeral_created"], 3)
+        self.assertEqual(before_counts["ephemeral_destroyed"], 3)
+        manager.tick(20)
+        revived = manager.run(obligation, cycle=20)
+        self.assertTrue(revived["ok"])
+        self.assertTrue(revived["verified"])
+        # Adapter rollback pointer stays authoritative and is not mutated by eviction.
+        self.assertEqual(
+            json.loads(adapter_path.read_text(encoding="utf-8"))["active_adapter"],
+            "lora",
+        )
+        pipeline = tp.TrainingPipeline(self.root)
+        rolled = pipeline.rollback_adapter("micro_solver_regression_test")
+        self.assertEqual(rolled["state"]["active_adapter"], "base")
+        refreshed = manager.summary()["adapter_pointer"]
+        self.assertEqual(refreshed["active_adapter"], "base")
+        self.assertEqual(refreshed["rollback_reason"], "micro_solver_regression_test")
 
 
 if __name__ == "__main__":
