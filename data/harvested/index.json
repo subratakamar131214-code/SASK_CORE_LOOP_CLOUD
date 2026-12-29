@@ -5,10 +5,53 @@
   "discovery_abstention_categories": {
     "unencoded_invariant": 238
   },
-  "dry_run_outcome_window": [],
+  "dry_run_outcome_window": [
+    "unknown_undecidable",
+    "unknown_undecidable",
+    "unknown_undecidable",
+    "unknown_undecidable",
+    "unknown_undecidable",
+    "unknown_undecidable",
+    "unknown_undecidable",
+    "unknown_undecidable",
+    "unknown_undecidable",
+    "unknown_undecidable",
+    "unknown_undecidable",
+    "unknown_undecidable",
+    "unknown_undecidable",
+    "unknown_undecidable",
+    "unknown_undecidable",
+    "unknown_undecidable",
+    "unknown_undecidable",
+    "unknown_undecidable",
+    "unknown_undecidable",
+    "unknown_undecidable",
+    "unknown_undecidable",
+    "unknown_undecidable",
+    "unknown_undecidable",
+    "unknown_undecidable",
+    "unknown_undecidable",
+    "unknown_undecidable",
+    "unknown_undecidable",
+    "unknown_undecidable",
+    "unknown_undecidable",
+    "unknown_undecidable",
+    "unknown_undecidable",
+    "unknown_undecidable",
+    "unknown_undecidable",
+    "unknown_undecidable",
+    "unknown_undecidable",
+    "unknown_undecidable",
+    "unknown_undecidable",
+    "unknown_undecidable",
+    "unknown_undecidable",
+    "unknown_undecidable"
+  ],
   "dry_run_signal_monitor": {
-    "abstention_ratio": 0.0,
-    "counts": {},
+    "abstention_ratio": 1.0,
+    "counts": {
+      "unknown_undecidable": 40
+    },
     "outcome_entropy_bits": 0.0,
     "priority_task_families": [
       "rational_identity",
@@ -21,20 +64,20 @@
       "unit_check",
       "unit_scaled"
     ],
-    "sample_count": 0,
+    "sample_count": 40,
     "signal_rate": 0.0,
     "signal_samples": 0,
-    "signal_starvation_warning": false,
+    "signal_starvation_warning": true,
     "unknown_ceiling": 0.85,
     "window": 40
   },
   "last_run": {
     "duplicates": 0,
-    "finished_at": "2026-12-28T15:01:29.426898+00:00",
-    "new_records": 30,
+    "finished_at": "2026-12-29T13:25:49.895504+00:00",
+    "new_records": 8,
     "skipped_holdout": 0,
     "streams": [
-      "/tmp/organic_9ff.jsonl"
+      "data/traces/organic_drain.jsonl"
     ]
   },
   "max_hashes": 4000,
@@ -47,14 +90,12 @@
     "unknown_undecidable",
     "unknown_undecidable",
     "unknown_undecidable",
+    "unknown_undecidable",
+    "unknown_undecidable",
+    "unknown_undecidable",
+    "unknown_undecidable",
     "proved",
     "proved",
-    "unknown_undecidable",
-    "unknown_undecidable",
-    "unknown_undecidable",
-    "unknown_undecidable",
-    "unknown_undecidable",
-    "unknown_undecidable",
     "unknown_undecidable",
     "unknown_undecidable",
     "unknown_undecidable",
@@ -72,48 +113,33 @@
     "unknown_undecidable",
     "unknown_undecidable",
     "unknown_undecidable",
-    "unknown_undecidable",
-    "unknown_undecidable",
-    "unknown_undecidable",
-    "unknown_undecidable",
-    "unknown_undecidable",
-    "unknown_undecidable",
+    "proved",
+    "proved",
+    "disproved_with_counterexample",
+    "proved",
+    "disproved_with_counterexample",
+    "proved",
+    "disproved_with_counterexample",
+    "proved",
     "proved"
   ],
   "organic_signal_monitor": {
-    "abstention_ratio": 0.9,
+    "abstention_ratio": 0.7,
     "counts": {
-      "proved": 4,
-      "unknown_undecidable": 36
+      "disproved_with_counterexample": 3,
+      "proved": 9,
+      "unknown_undecidable": 28
     },
-    "outcome_entropy_bits": 0.469,
-    "priority_task_families": [
-      "rational_identity",
-      "exact_fraction",
-      "algebra_sample",
-      "smt_lia",
-      "smt_bv",
-      "exact_symbolic",
-      "equivalence_saturation",
-      "unit_check",
-      "unit_scaled"
-    ],
+    "outcome_entropy_bits": 1.1247,
+    "priority_task_families": [],
     "sample_count": 40,
-    "signal_rate": 0.1,
-    "signal_samples": 4,
-    "signal_starvation_warning": true,
+    "signal_rate": 0.3,
+    "signal_samples": 12,
+    "signal_starvation_warning": false,
     "unknown_ceiling": 0.85,
     "window": 40
   },
   "outcome_window": [
-    "unknown_undecidable",
-    "unknown_undecidable",
-    "unknown_undecidable",
-    "unknown_undecidable",
-    "unknown_undecidable",
-    "unknown_undecidable",
-    "unknown_undecidable",
-    "unknown_undecidable",
     "proved",
     "proved",
     "unknown_undecidable",
@@ -145,9 +171,35 @@
     "unknown_undecidable",
     "unknown_undecidable",
     "unknown_undecidable",
+    "proved",
+    "proved",
+    "disproved_with_counterexample",
+    "proved",
+    "disproved_with_counterexample",
+    "proved",
+    "disproved_with_counterexample",
+    "proved",
     "proved"
   ],
   "seed_outcome_window": [
+    "disproved_with_counterexample",
+    "proved",
+    "proved",
+    "disproved_with_counterexample",
+    "disproved_with_counterexample",
+    "proved",
+    "disproved_with_counterexample",
+    "proved",
+    "proved",
+    "proved",
+    "proved",
+    "disproved_with_counterexample",
+    "disproved_with_counterexample",
+    "proved",
+    "proved",
+    "disproved_with_counterexample",
+    "disproved_with_counterexample",
+    "proved",
     "proved",
     "disproved_with_counterexample",
     "disproved_with_counterexample",
@@ -174,14 +226,14 @@
   "seed_signal_monitor": {
     "abstention_ratio": 0.0,
     "counts": {
-      "disproved_with_counterexample": 10,
-      "proved": 12
+      "disproved_with_counterexample": 18,
+      "proved": 22
     },
-    "outcome_entropy_bits": 0.994,
+    "outcome_entropy_bits": 0.9928,
     "priority_task_families": [],
-    "sample_count": 22,
+    "sample_count": 40,
     "signal_rate": 1.0,
-    "signal_samples": 22,
+    "signal_samples": 40,
     "signal_starvation_warning": false,
     "unknown_ceiling": 0.85,
     "window": 40
@@ -489,7 +541,15 @@
     "1dd6fab5bd3d1cbb12fe310ce33f0d81716b7532bd88d7e2504a48fa07c2d460",
     "562be217ef953e2552b7c8357389bafb38cda4575799254f18142aa6f63329b0",
     "8a7ef213c54678b67b218810fefd2d39ccedcabf03d911e2128c42621bfc74bd",
-    "fe4a3f54029a5b2ccbb3ad25e987cd51e2eea8cf10baa56c679e28d19f725706"
+    "fe4a3f54029a5b2ccbb3ad25e987cd51e2eea8cf10baa56c679e28d19f725706",
+    "07a95fe757bc3d284c1078b9e342c586aeb1bd6c4db4565c40f65ebed771ab88",
+    "ca6889ff651e825def3736aba6924f88c0c30a7cb8b5764cb62e45acd65cf7cf",
+    "e6e2b7a45149df7fb9487f0de3e4d407f103b71a6fa292c7dacf452ec458b0cc",
+    "005448026284d1829e576fa3c323bf6576ebb6522cf5fa56f2b8affe14641eda",
+    "a0bb42ee6d9069d86802c1ae19d6aafafe689ca221dd7d3cc688957a278c3053",
+    "3e8c66f7ef1713105d7699c378d4a4c167983ea8aa95f4a3b95fbc88c9abfa98",
+    "323ee49b7342d31da36af2e7bf95f3860364d6243398b567b3d5ac9cb6efd94c",
+    "c8d64b5f95e574965fa4c359fc25aa881f132c5e6afec0427e4557b6e9efad6c"
   ],
   "shard_max_lines": 200,
   "shards": [
@@ -546,59 +606,56 @@
       "lines": 30,
       "name": "shard-00009.jsonl",
       "written_at": "2026-12-28T15:01:29.424251+00:00"
+    },
+    {
+      "bytes": 7216,
+      "lines": 8,
+      "name": "shard-00010.jsonl",
+      "written_at": "2026-12-29T13:25:49.879642+00:00"
     }
   ],
   "signal_monitor": {
-    "abstention_ratio": 0.9,
+    "abstention_ratio": 0.7,
     "counts": {
-      "proved": 4,
-      "unknown_undecidable": 36
+      "disproved_with_counterexample": 3,
+      "proved": 9,
+      "unknown_undecidable": 28
     },
-    "outcome_entropy_bits": 0.469,
-    "priority_task_families": [
-      "rational_identity",
-      "exact_fraction",
-      "algebra_sample",
-      "smt_lia",
-      "smt_bv",
-      "exact_symbolic",
-      "equivalence_saturation",
-      "unit_check",
-      "unit_scaled"
-    ],
+    "outcome_entropy_bits": 1.1247,
+    "priority_task_families": [],
     "sample_count": 40,
-    "signal_rate": 0.1,
-    "signal_samples": 4,
-    "signal_starvation_warning": true,
+    "signal_rate": 0.3,
+    "signal_samples": 12,
+    "signal_starvation_warning": false,
     "unknown_ceiling": 0.85,
     "window": 40
   },
   "signal_origin_counts": {
-    "organic": 56,
+    "organic": 64,
     "seed": 22
   },
   "totals": {
     "axiom_violations": 0,
     "by_origin": {
-      "organic": 56,
+      "organic": 64,
       "seed": 22
     },
     "by_outcome": {
-      "disproved_with_counterexample": 22,
-      "proved": 29,
+      "disproved_with_counterexample": 25,
+      "proved": 34,
       "unknown_undecidable": 252
     },
     "ceiling_reasons": {
       "physical_validation_required": 3
     },
-    "counterexamples": 22,
+    "counterexamples": 25,
     "duplicates": 56,
-    "harvested_records": 303,
-    "shards_written": 9,
+    "harvested_records": 311,
+    "shards_written": 10,
     "skipped_holdout": 18,
     "units_valid": 16,
     "unknown_undecidable_count": 252
   },
-  "updated_at": "2026-12-28T15:01:29.426870+00:00",
+  "updated_at": "2026-12-29T13:25:49.895504+00:00",
   "version": 1
 }

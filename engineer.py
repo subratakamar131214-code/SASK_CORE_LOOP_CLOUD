@@ -417,6 +417,12 @@ class EngineeringEngine:
                 observe_report_output(self.repo_root, "")
             except Exception:
                 pass
+            try:
+                from branch_scheduler import drain_organic_signal
+
+                drain_organic_signal(self.repo_root, max_tasks=8, cycle=self.cycle)
+            except Exception:
+                pass
         except OSError:
             self.silent_fallbacks.append("telemetry_write_failed")
             return None

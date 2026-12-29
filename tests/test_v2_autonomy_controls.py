@@ -12,6 +12,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import branch_scheduler as bs
 import ceiling_contract
 import cycle_telemetry as ct
 import data_harvester as dh
@@ -2398,6 +2399,45 @@ class TestInsiderDefectRouterAndReportLinter(unittest.TestCase):
         refreshed = dh.Harvester(self.root, signal_window=10).harvest()
         self.assertFalse(refreshed["organic_signal_starvation_warning"])
         self.assertGreater(refreshed["organic_signal_rate_window"], 0.9)
+
+    def test_organic_starvation_drain_routes_real_verified_signals(self) -> None:
+        index_path = self.root / "data" / "harvested" / "index.json"
+        index_path.parent.mkdir(parents=True, exist_ok=True)
+        index_path.write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "organic_outcome_window": ["unknown_undecidable"] * 10,
+                    "organic_signal_monitor": {
+                        "signal_starvation_warning": True,
+                        "signal_rate": 0.0,
+                        "signal_samples": 0,
+                        "abstention_ratio": 1.0,
+                        "sample_count": 10,
+                        "priority_task_families": ["rational_identity", "algebra_sample"],
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        result = bs.drain_organic_signal(self.root, max_tasks=3, cycle=7)
+        self.assertTrue(result["ran"], result)
+        self.assertGreaterEqual(result["evaluated_count"], 1)
+        self.assertTrue(all(item["verified"] for item in result["evaluated"]))
+        self.assertTrue(
+            all(
+                item["outcome"] in ("proved", "disproved_with_counterexample")
+                for item in result["evaluated"]
+            )
+        )
+        self.assertFalse(result["organic_signal_starvation_warning"])
+        trace = self.root / "data" / "traces" / "organic_drain.jsonl"
+        self.assertTrue(trace.is_file())
+        rows = [json.loads(line) for line in trace.read_text("utf-8").splitlines() if line.strip()]
+        self.assertEqual(len(rows), 3)
+        self.assertTrue(all(row["signal_origin"] == "organic" for row in rows))
+        second = bs.drain_organic_signal(self.root, max_tasks=3, cycle=8)
+        self.assertFalse(second["ran"])
 
 
 if __name__ == "__main__":
