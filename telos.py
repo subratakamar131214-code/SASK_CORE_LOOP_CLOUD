@@ -325,6 +325,12 @@ class GoalIngestionEngine:
         self._goals: Dict[str, IngestionGoal] = {}
         self.taxonomy = MacroDiscoveryTaxonomy()
         self._router_dispatch_count = 0
+        try:
+            import frontier_axes as _fa
+
+            self.frontier_axes = _fa.FrontierAxisRegistry()
+        except Exception:
+            self.frontier_axes = None
         # Reentrant lock: the streaming producer thread and the main execution
         # loop mutate and iterate the goal registry concurrently.
         self._lock = threading.RLock()
@@ -637,6 +643,27 @@ class GoalIngestionEngine:
             }
             self._router_dispatch_count += 1
         return {"handled": True, "router": selected, "result": result}
+
+    def discover_frontier_axes(
+        self,
+        texts: Iterable[Any] = (),
+        *,
+        records: Optional[Iterable[Dict[str, Any]]] = None,
+    ) -> Dict[str, Any]:
+        """Auto-discover new domains/axes from goals or telemetry records."""
+        if self.frontier_axes is None:
+            return {"ok": False, "reason": "frontier_axis_registry_unavailable"}
+        discovered = self.frontier_axes.discover(texts)
+        if records:
+            discovered.extend(self.frontier_axes.discover_from_records(records))
+        snap = self.frontier_axes.snapshot()
+        return {
+            "ok": True,
+            "discovered": [d.get("domain") for d in discovered],
+            "domain_count": snap["domain_count"],
+            "axis_count": snap["axis_count"],
+            "auto_discovered_domains": snap["auto_discovered_domains"],
+        }
 
     def get_router_histogram(self) -> Dict[str, int]:
         """Count ingested goals assigned to each science router."""
@@ -1897,6 +1924,29 @@ def check_telos_consistency(root: Union[str, Path, None] = None) -> Dict[str, An
         "stream_objectives": stream_objectives,
         "stream_produced": stream_produced,
     }
+
+
+def frontier_axis_snapshot(root: Union[str, Path, None] = None) -> Dict[str, Any]:
+    """Return the extensible multi-axis frontier registry snapshot."""
+    import frontier_axes
+
+    return frontier_axes.domain_registry(root)
+
+
+def generate_peak_artifacts(
+    concepts: Optional[List[str]] = None,
+    *,
+    cycle: int = 1,
+    seed: int = 0,
+    limit: int = 12,
+    root: Union[str, Path, None] = None,
+) -> Dict[str, Any]:
+    """Compile peak-quality wish/fiction/friction artifacts (deterministic)."""
+    from compiler.peak_compiler import compile_peak_artifacts
+
+    return compile_peak_artifacts(
+        concepts, cycle=cycle, seed=seed, limit=limit, repo_root=root
+    )
 
 
 if __name__ == "__main__":

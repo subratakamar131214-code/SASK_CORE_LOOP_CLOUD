@@ -454,6 +454,106 @@ NON_SOLVER_RECORD_TYPES = frozenset(
 )
 
 
+_RSS_IGNORED_FIELDS = frozenset(
+    {
+        "rss_mb_peak",
+        "rss_peak_mb",
+        "cycle",
+        "cycle_count",
+        "cycle_id",
+        "ts",
+        "timestamp",
+        "elapsed_seconds",
+        "signal_samples",
+        "dry_run_signal_samples",
+    }
+)
+_RSS_MITIGATION_BY_DRIVER = (
+    (("ledger", "harvest", "log_sizes", "telemetry", "discovery_event"), "compact_ledger_bounded_plus_bounded_harvest_window"),
+    (("cache", "fence", "backup"), "bound_cache_and_fence_entries_per_cycle"),
+    (("prover", "solver", "micro", "egraph", "z3", "sympy"), "cap_solver_steps_and_release_per_cycle_objects"),
+)
+
+
+def _rss_mitigation_for(driver: str) -> Dict[str, Any]:
+    name = str(driver or "unknown").lower()
+    plan = "enforce_bounded_ledger_and_attach_steps_rss_delta_mb_telemetry"
+    for markers, candidate in _RSS_MITIGATION_BY_DRIVER:
+        if any(marker in name for marker in markers):
+            plan = candidate
+            break
+    return {
+        "plan": plan,
+        "bounded_ledger_max_lines": int(MEMORY_INVARIANTS.get("max_ledger_lines", 20000) or 20000),
+        "bounded_steps_per_record": int(MEMORY_INVARIANTS.get("max_steps_per_record", 128) or 128),
+        "automatic": True,
+    }
+
+
+def attribute_rss_driver(records: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
+    """Attribute an RSS peak to step deltas, explicit drivers, or counter deltas."""
+    rows = [r for r in records or [] if isinstance(r, Mapping)]
+    drivers: Dict[str, float] = {}
+    for record in rows:
+        steps = record.get("steps")
+        if isinstance(steps, list):
+            for step in steps:
+                if not isinstance(step, Mapping):
+                    continue
+                try:
+                    delta = float(step.get("rss_delta_mb", 0.0) or 0.0)
+                except (TypeError, ValueError):
+                    delta = 0.0
+                if delta > 0:
+                    module = str(step.get("module") or step.get("phase") or "core")
+                    drivers[module] = drivers.get(module, 0.0) + delta
+        explicit = record.get("rss_driver") or record.get("driver")
+        if explicit:
+            drivers.setdefault(str(explicit), 1.0)
+    status = "unattributed"
+    if drivers:
+        status = "step_or_explicit_attribution"
+    elif len(rows) >= 2:
+        first, last = rows[0], rows[-1]
+        deltas: Dict[str, float] = {}
+        for key in set(first) & set(last):
+            if str(key) in _RSS_IGNORED_FIELDS:
+                continue
+            a, b = first.get(key), last.get(key)
+            if isinstance(a, bool) or isinstance(b, bool):
+                continue
+            if isinstance(a, Mapping) and isinstance(b, Mapping):
+                try:
+                    a_sum = sum(float(v) for v in a.values() if isinstance(v, (int, float)))
+                    b_sum = sum(float(v) for v in b.values() if isinstance(v, (int, float)))
+                except (TypeError, ValueError):
+                    continue
+                if b_sum > a_sum:
+                    deltas[str(key)] = b_sum - a_sum
+                continue
+            if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+                if float(b) > float(a):
+                    deltas[str(key)] = float(b) - float(a)
+        if deltas:
+            status = "correlated_counter_delta"
+            for key, delta in deltas.items():
+                drivers[key] = delta
+    driver = max(sorted(drivers.items()), key=lambda pair: pair[1], default=("unknown", 0.0))
+    attributed = bool(drivers)
+    return {
+        "attributed": attributed,
+        "attribution_status": status,
+        "driver": driver[0],
+        "driver_delta": round(driver[1], 6),
+        "root_cause": (
+            f"rss growth correlates with {driver[0]}"
+            if attributed
+            else "unattributed rss peak; no step deltas or correlated counters present"
+        ),
+        "mitigation": _rss_mitigation_for(driver[0]),
+    }
+
+
 def rss_regression_check(
     records: Sequence[Mapping[str, Any]],
     *,
@@ -466,7 +566,6 @@ def rss_regression_check(
         tolerance_mb if tolerance_mb is not None else RSS_REGRESSION_TOLERANCE_MB
     )
     peaks: List[float] = []
-    drivers: Dict[str, float] = {}
     for record in records:
         if not isinstance(record, Mapping):
             continue
@@ -476,26 +575,11 @@ def rss_regression_check(
                 peaks.append(float(value))
         except (TypeError, ValueError):
             pass
-        steps = record.get("steps")
-        if isinstance(steps, list):
-            for step in steps:
-                if not isinstance(step, Mapping):
-                    continue
-                try:
-                    delta = float(step.get("rss_delta_mb", 0.0) or 0.0)
-                except (TypeError, ValueError):
-                    delta = 0.0
-                if delta > 0:
-                    module = str(step.get("module") or "unknown")
-                    drivers[module] = drivers.get(module, 0.0) + delta
-        explicit = record.get("rss_driver") or record.get("driver")
-        if explicit:
-            drivers.setdefault(str(explicit), 1.0)
     peak = max(peaks) if peaks else 0.0
     latest = peaks[-1] if peaks else 0.0
     regressed = bool(peak > baseline + tolerance or latest > baseline + tolerance)
-    driver = max(sorted(drivers.items()), key=lambda pair: pair[1], default=("unknown", 0.0))
-    attributed = bool(drivers)
+    attribution = attribute_rss_driver(records)
+    attributed = bool(attribution["attributed"])
     ok = bool(not regressed or attributed)
     return {
         "ok": ok,
@@ -506,8 +590,11 @@ def rss_regression_check(
         "delta_mb": round(peak - baseline, 3),
         "regressed": regressed,
         "attributed": attributed,
-        "driver": driver[0],
-        "driver_delta_mb": round(driver[1], 3),
+        "attribution_status": attribution["attribution_status"],
+        "driver": attribution["driver"],
+        "driver_delta_mb": attribution["driver_delta"],
+        "root_cause": attribution["root_cause"],
+        "mitigation": attribution["mitigation"],
         "reason": (
             "within_baseline"
             if not regressed

@@ -17,6 +17,7 @@ import ast
 import hashlib
 import json
 import os
+import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -68,6 +69,163 @@ DIAGNOSTIC_FIELDS: Tuple[str, ...] = (
 )
 ESCALATION_COUNTER_KEY = "requires_sat_cp_sat_over_z3"
 DEFERRED_PACKAGES: Tuple[str, ...] = ("python-sat", "ortools")
+TRANSLATION_FORMALISMS: Tuple[str, ...] = (
+    "sympy",
+    "egraph_engine",
+    "z3-solver",
+    "python-sat",
+    "ortools",
+    "micro_solver",
+)
+_FORMALISM_BACKENDS: Dict[str, str] = {
+    "sympy": "sympy",
+    "egraph_engine": "egraph_engine",
+    "z3-solver": "z3-solver",
+    "python-sat": "python-sat",
+    "ortools": "ortools",
+    "micro_solver": "micro_solver",
+}
+_NONLINEAR_TOKEN = re.compile(
+    r"(\*\*|\^|\bsin\s*\(|\bcos\s*\(|\btan\s*\(|\bexp\s*\(|\blog\s*\(|\bforall\b|\bexists\b|\bintegral\b|\blimit\b)",
+    re.IGNORECASE,
+)
+_ARITHMETIC_TOKEN = re.compile(r"(<=|>=|<|>|\+|-|\*|\^|/|\bforall\b|\bexists\b)")
+_DIVISION_TOKEN = re.compile(r"(//|/)")
+_QUANTIFIER_TOKEN = re.compile(r"\b(forall|exists)\b", re.IGNORECASE)
+
+
+def _translate_constraint_text(text: str, target: str) -> Tuple[Optional[str], Optional[str]]:
+    """Deterministically rewrite one constraint; return (text, drop_reason)."""
+    raw = " ".join(str(text or "").split())
+    if not raw:
+        return "", None
+    lowered = raw.lower()
+    if target == "python-sat":
+        if _ARITHMETIC_TOKEN.search(raw) or _NONLINEAR_TOKEN.search(raw):
+            return None, "arithmetic_not_cnf"
+        out = raw.replace("&&", " and ").replace("||", " or ").replace("!", " not ")
+        out = re.sub(r"\bnot\s+not\b", "", out, flags=re.IGNORECASE)
+        return out, None
+    if target == "ortools":
+        if _NONLINEAR_TOKEN.search(raw) or re.search(r"/", raw):
+            return None, "nonlinear_or_rational_not_linear_integer"
+        if _QUANTIFIER_TOKEN.search(raw):
+            return None, "quantifier_not_linear_integer"
+        out = raw.replace("&&", " and ").replace("||", " or ").replace("^", "**")
+        return out, None
+    if target == "micro_solver":
+        if re.search(r"\b(sin|cos|tan|exp|log)\s*\(", lowered) or _QUANTIFIER_TOKEN.search(raw):
+            return None, "out_of_bounded_fragment"
+        out = raw.replace("&&", " and ").replace("||", " or ").replace("^", "**")
+        return out, None
+    if target == "egraph_engine":
+        if _QUANTIFIER_TOKEN.search(raw) or re.search(r"\b(integral|limit|sin|cos|exp|log)\s*\(", lowered):
+            return None, "out_of_rewrite_fragment"
+        out = raw.replace("==", "=").replace("&&", " and ").replace("||", " or ").replace("^", "**")
+        return out, None
+    if target in ("sympy", "z3-solver"):
+        out = raw.replace("&&", " and ").replace("||", " or ").replace("^", "**")
+        out = re.sub(r"(?<![=!<>])=(?!=)", "==", out)
+        return out, None
+    return None, f"unknown_target_formalism:{target}"
+
+
+def translate_obligation(
+    obligation: Mapping[str, Any],
+    source_formalism: str,
+    target_formalism: str,
+    *,
+    registry_snapshot: Optional[Mapping[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Deterministic cross-math/cross-domain translation with explicit vetoes."""
+    data = dict(obligation or {})
+    source = str(source_formalism or "").strip().lower()
+    target = str(target_formalism or "").strip().lower()
+    raw_constraints = data.get("constraints")
+    if raw_constraints is None:
+        raw_constraints = []
+        if data.get("lhs") is not None or data.get("rhs") is not None:
+            raw_constraints = [f"{data.get('lhs', '')} == {data.get('rhs', '')}"]
+    elif isinstance(raw_constraints, str):
+        raw_constraints = [raw_constraints]
+    else:
+        raw_constraints = [str(c) for c in raw_constraints]
+    translated: List[str] = []
+    dropped: List[str] = []
+    drop_reasons: Dict[str, str] = {}
+    for constraint in raw_constraints:
+        out, reason = _translate_constraint_text(constraint, target)
+        if reason is not None or out is None:
+            dropped.append(constraint)
+            drop_reasons[constraint] = str(reason or "unrepresentable")
+        else:
+            translated.append(out)
+    semantic_trap = bool(data.get("translation_semantic_mismatch") is True)
+    if _DIVISION_TOKEN.search(" ".join(raw_constraints)) and target in ("python-sat", "ortools"):
+        semantic_trap = True
+    spec_drift = bool(data.get("spec_drift") is True)
+    mismatch = bool(semantic_trap or dropped)
+    retention_ok = bool(not dropped and data.get("constraint_retention_ok") is not False)
+    unit_signature = str(data.get("unit_signature") or "dimensionless")
+    backend = _FORMALISM_BACKENDS.get(target)
+    available_names = []
+    if isinstance(registry_snapshot, Mapping) and registry_snapshot.get("available"):
+        available_names = [str(x) for x in registry_snapshot.get("available") or []]
+    if available_names:
+        target_available = bool(backend in available_names or target == "micro_solver")
+        formalism_availability = {
+            name: bool(_FORMALISM_BACKENDS[name] in available_names or name == "micro_solver")
+            for name in TRANSLATION_FORMALISMS
+        }
+    else:
+        try:
+            target_available = bool(solver_registry.runtime_probe(backend or target))
+            formalism_availability = {
+                name: bool(solver_registry.runtime_probe(_FORMALISM_BACKENDS[name]))
+                for name in TRANSLATION_FORMALISMS
+            }
+        except Exception:
+            target_available = False
+            formalism_availability = {name: False for name in TRANSLATION_FORMALISMS}
+    vetoes: List[str] = []
+    if dropped:
+        vetoes.append("dropped_constraints")
+    if mismatch:
+        vetoes.append("translation_semantic_mismatch")
+    if spec_drift:
+        vetoes.append("spec_drift")
+    if not retention_ok and "dropped_constraints" not in vetoes:
+        vetoes.append("dropped_constraints")
+    boundary_status = "vetoed" if vetoes else (
+        "bounded_translated" if target_available else "target_backend_unavailable"
+    )
+    ceiling_reason = None
+    if vetoes:
+        ceiling_reason = vetoes[0]
+    elif not target_available:
+        ceiling_reason = "missing_backend"
+    return {
+        "ok": not vetoes,
+        "source_formalism": source,
+        "target_formalism": target,
+        "formalisms_supported": list(TRANSLATION_FORMALISMS),
+        "target_backend": target,
+        "target_backend_available": bool(target_available),
+        "formalism_availability": formalism_availability,
+        "constraints": list(raw_constraints),
+        "translated_constraints": translated,
+        "dropped_constraints": dropped,
+        "drop_reasons": drop_reasons,
+        "constraint_retention_ok": retention_ok,
+        "unit_signature": unit_signature,
+        "spec_drift": spec_drift,
+        "translation_semantic_mismatch": mismatch,
+        "vetoes": vetoes,
+        "boundary_status": boundary_status,
+        "ceiling_reason": ceiling_reason,
+        "physical_validation_required": bool(data.get("physical_validation_required", False)),
+        "verified": False,
+    }
 
 
 def classify_gap(
@@ -1336,6 +1494,35 @@ def route_obligation(
     except Exception:  # pragma: no cover - defensive
         result.setdefault("unit_signature", str(data.get("unit_signature") or "dimensionless"))
         result["spec_drift"] = bool(data.get("spec_drift") is True or result.get("spec_drift") is True)
+
+    # Cross-formalism translation vetoes when source/target formalisms are given.
+    cross_translation: Optional[Dict[str, Any]] = None
+    if data.get("source_formalism") and data.get("target_formalism"):
+        cross_translation = translate_obligation(
+            data,
+            str(data.get("source_formalism")),
+            str(data.get("target_formalism")),
+        )
+        result["cross_translation"] = cross_translation
+        if not data.get("unit_signature") and cross_translation.get("unit_signature"):
+            result["unit_signature"] = cross_translation["unit_signature"]
+        if cross_translation.get("spec_drift"):
+            result["spec_drift"] = True
+        cross_dropped = list(cross_translation.get("dropped_constraints") or [])
+        for item in cross_dropped:
+            if item not in dropped:
+                dropped.append(item)
+        result["dropped_constraints"] = list(dropped)
+        result["constraint_retention_ok"] = bool(not dropped and cross_translation.get("constraint_retention_ok", True))
+        result["constraint_retention_checks"] = {
+            "expected_count": len(expected_constraints),
+            "actual_count": len(actual_constraints),
+            "dropped": list(dropped),
+            "ok": not dropped,
+            "cross_translation_ok": bool(cross_translation.get("ok")),
+        }
+        if cross_translation.get("translation_semantic_mismatch"):
+            result["translation_semantic_mismatch"] = True
 
     parity_mismatch = bool(
         data.get("translation_semantic_mismatch") is True

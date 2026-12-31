@@ -330,6 +330,7 @@ def run_shift(
     last_heartbeat = started
     heartbeat_pushes = 0
     last_compaction: Optional[Dict[str, Any]] = None
+    inbox_forwarder: Optional[Dict[str, Any]] = None
 
     def _heartbeat(force: bool = False) -> None:
         nonlocal last_heartbeat, heartbeat_pushes
@@ -418,6 +419,15 @@ def run_shift(
                 last_compaction = _ct.maybe_compact_ledger(telemetry_file)
             except Exception:
                 last_compaction = None
+            try:
+                from scripts.inbox_gmail_forwarder import run_forwarder
+
+                inbox_forwarder = run_forwarder(repo_root, dry_run=dry_run)
+            except Exception as exc:  # pragma: no cover - non-blocking hook
+                inbox_forwarder = {
+                    "ok": False,
+                    "reason": f"forwarder_error:{type(exc).__name__}",
+                }
             _heartbeat()
             if outcome.get("ok") is False and outcome.get("returncode") == 2:
                 # Engineer lock contention: another local worker holds the lock.
@@ -491,6 +501,7 @@ def run_shift(
         "recovery_gap_seconds": int((gap_info or {}).get("recovery_gap_seconds", 0) or 0),
         "ledger_compaction": last_compaction,
         "memory_invariants": memory_invariants_summary,
+        "inbox_forwarder": inbox_forwarder,
         "state": rs.redact_structure(latest),
     }
     write_outputs(

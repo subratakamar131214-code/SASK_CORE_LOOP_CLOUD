@@ -59,6 +59,9 @@ TARGET_FILES: Dict[str, str] = {
     "cycle_telemetry": "cycle_telemetry.py",
     "insider_defect_router": "insider_defect_router.py",
     "report_linter": "report_linter.py",
+    "frontier_axes": "frontier_axes.py",
+    "peak_compiler": "compiler/peak_compiler.py",
+    "inbox_gmail_forwarder": "scripts/inbox_gmail_forwarder.py",
 }
 REQUIRED_SYMBOLS: Dict[str, Tuple[str, ...]] = {
     "self": ("detect_triggers", "surgical_upgrade", "request_upgrade"),
@@ -70,6 +73,9 @@ REQUIRED_SYMBOLS: Dict[str, Tuple[str, ...]] = {
     "cycle_telemetry": ("compact_ledger", "ledger_invariants", "append_record"),
     "insider_defect_router": ("canonical_fingerprint", "DefectRouter", "run_cycle", "observe_report_output"),
     "report_linter": ("lint_report", "filter_open_items", "assert_no_false_closure"),
+    "frontier_axes": ("FrontierAxisRegistry", "domain_registry", "run_frontier_expansion", "stress_test_paradox"),
+    "peak_compiler": ("PeakCompiler", "compile_peak_artifacts"),
+    "inbox_gmail_forwarder": ("run_forwarder", "collect_alerts", "alert_fingerprint"),
 }
 CIRCUIT_BREAKER_MAX_ATTEMPTS = 3
 ROLLBACK_REASONS = frozenset(

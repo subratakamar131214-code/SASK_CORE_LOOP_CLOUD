@@ -26,7 +26,7 @@ import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 try:
     from core import build_protocol as _build_protocol  # type: ignore[import]
@@ -1368,6 +1368,94 @@ class EngineeringEngine:
     self_hardening_pass = run_security_pass
 
     # ------------------------------------------------------------------
+    # Frontier expansion and peak-quality wish/fiction/friction compiler
+    # ------------------------------------------------------------------
+
+    def _compiler_concepts(self) -> List[str]:
+        """Collect bounded constructive seeds from real friction and goals."""
+        concepts: List[str] = []
+        for signal in self._friction_signals(limit=3):
+            if isinstance(signal, Mapping):
+                text = (
+                    signal.get("prompt")
+                    or signal.get("signal")
+                    or signal.get("reason")
+                    or signal.get("kind")
+                )
+                if text:
+                    concepts.append("repair logged friction: " + str(text)[:180])
+        manifest_path = self.repo_root / "goals_manifest.json"
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, TypeError):
+            manifest = []
+        rows = manifest if isinstance(manifest, list) else []
+        for entry in rows[-3:]:
+            if isinstance(entry, Mapping):
+                text = entry.get("raw_prompt") or entry.get("title") or entry.get("description")
+                if text:
+                    concepts.append(str(text)[:180])
+        seen: set = set()
+        unique: List[str] = []
+        for concept in concepts:
+            key = concept.strip().lower()
+            if key and key not in seen:
+                seen.add(key)
+                unique.append(concept)
+        return unique[:4]
+
+    def _run_frontier_and_compiler(self) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:
+        frontier: Optional[Dict[str, Any]] = None
+        peak: Optional[Dict[str, Any]] = None
+        concepts = self._compiler_concepts()
+        try:
+            import frontier_axes
+
+            records: List[Dict[str, Any]] = []
+            manifest_path = self.repo_root / "goals_manifest.json"
+            try:
+                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                if isinstance(manifest, list):
+                    records = [m for m in manifest[-20:] if isinstance(m, Mapping)]
+            except (OSError, ValueError, TypeError):
+                records = []
+            frontier = frontier_axes.run_frontier_expansion(
+                self.repo_root,
+                texts=concepts,
+                records=records,
+                cycle=self.cycle,
+                dry_run=self.dry_run,
+            )
+        except Exception:
+            self.silent_fallbacks.append("frontier_expansion_unavailable")
+        try:
+            from compiler.peak_compiler import compile_peak_artifacts
+
+            peak = compile_peak_artifacts(
+                concepts or None,
+                cycle=self.cycle,
+                seed=self.seed,
+                limit=12,
+                repo_root=self.repo_root,
+            )
+        except Exception:
+            self.silent_fallbacks.append("peak_compiler_unavailable")
+        # Route disagreements/regressions to the insider defect router (bounded).
+        if peak is not None:
+            try:
+                import insider_defect_router as _idr
+
+                _idr.route_compiler_disagreements(
+                    self.repo_root,
+                    peak,
+                    apply_surgical=False,
+                    dry_run=self.dry_run,
+                )
+            except Exception:
+                self.silent_fallbacks.append("compiler_disagreement_route_failed")
+        return frontier, peak
+
+    # ------------------------------------------------------------------
     # Main run
     # ------------------------------------------------------------------
 
@@ -1435,6 +1523,20 @@ class EngineeringEngine:
         compute_events: List[Dict[str, Any]] = []
         security_events: List[Dict[str, Any]] = []
         friction_evolve: Optional[Dict[str, Any]] = None
+
+        # 0. Multi-axis frontier expansion + peak-quality wish/fiction/friction compiler.
+        frontier_summary, peak_summary = self._run_frontier_and_compiler()
+        metrics["frontier_domains"] = int((frontier_summary or {}).get("domain_count", 0))
+        metrics["frontier_axes"] = int((frontier_summary or {}).get("axis_count", 0))
+        metrics["frontier_connections"] = int((frontier_summary or {}).get("connection_count", 0))
+        metrics["frontier_pruned"] = int((frontier_summary or {}).get("pruned_count", 0))
+        metrics["compiler_generated"] = int((peak_summary or {}).get("generated_count", 0))
+        metrics["compiler_compiled"] = int((peak_summary or {}).get("compiled_count", 0))
+        metrics["compiler_pruned"] = int((peak_summary or {}).get("pruned_count", 0))
+        by_mode = (peak_summary or {}).get("by_mode") or {}
+        metrics["peak_wishes"] = int((by_mode.get("wish") or {}).get("count", 0))
+        metrics["peak_fictions"] = int((by_mode.get("fiction") or {}).get("count", 0))
+        metrics["peak_frictions"] = int((by_mode.get("friction") or {}).get("count", 0))
 
         # 1. Wish funnel expansion (stage 1 specs, dedup gate) via wish_engine.
         try:
@@ -1823,6 +1925,8 @@ class EngineeringEngine:
             "compute_events": compute_events,
             "security_events": security_events,
             "friction_evolve": friction_evolve,
+            "frontier": frontier_summary,
+            "peak_compiler": peak_summary,
             "build_protocol": build_protocol,
             "provenance": self._provenance(items),
             "generated_at": _utc_now(),

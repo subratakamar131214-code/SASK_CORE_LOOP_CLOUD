@@ -16,6 +16,7 @@ import branch_scheduler as bs
 import ceiling_contract
 import cycle_telemetry as ct
 import data_harvester as dh
+import frontier_axes as fa
 import insider_defect_router as idr
 import micro_solver
 import ops_headroom
@@ -25,6 +26,9 @@ import solver_factory
 import report_linter
 import solver_registry
 from scripts import surgical_solver_upgrade as ssu
+from scripts import inbox_gmail_forwarder as gmail_forwarder
+from compiler import peak_compiler as peak_compiler
+import telos as telos_module
 import training_pipeline as tp
 import translation_parity
 import working_set
@@ -2999,6 +3003,409 @@ class TestInsiderDefectRouterAndReportLinter(unittest.TestCase):
         fourth = router.observe([defect], apply_surgical=True)
         self.assertEqual(fourth["quarantined_count"], 0)
         self.assertGreaterEqual(fourth["duplicates_suppressed"], 1)
+
+
+
+class TestFrontierPeakCompilerForwarder(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        (self.root / "state").mkdir(parents=True, exist_ok=True)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_multi_axis_discovery_cross_connections_and_pruning(self) -> None:
+        registry = fa.FrontierAxisRegistry(self.root)
+        snap = registry.snapshot()
+        required = {
+            "mathematics",
+            "physics",
+            "theoretical_frameworks",
+            "materials_science",
+            "chemistry",
+            "biology",
+            "imagination",
+            "cognition_semantics",
+            "meta_theories",
+            "paradoxes",
+            "algorithms",
+            "systems_architecture",
+            "wishing",
+        }
+        self.assertTrue(required.issubset(set(snap["domains"])))
+        self.assertGreaterEqual(snap["domain_count"], len(required))
+        self.assertGreaterEqual(snap["axis_count"], 40)
+        discovered = registry.discover(["domain: neurology", "new domain astrobiology"])
+        names = {d["domain"] for d in discovered}
+        self.assertIn("neurology", names)
+        self.assertIn("astrobiology", names)
+        self.assertIn("neurology", registry.snapshot()["auto_discovered_domains"])
+        hypotheses = registry.hypotheses(limit=100)
+        self.assertGreater(len(hypotheses), 0)
+        self.assertTrue(all(h["boundary_status"] == "hypothesis" for h in hypotheses))
+        self.assertTrue(any(h["physical_validation_required"] for h in hypotheses))
+        connections = registry.cross_connect(limit=50)
+        self.assertGreater(len(connections), 0)
+        conn = connections[0]
+        for key in ("source_domain", "target_domain", "shared_motifs", "analogy", "confidence"):
+            self.assertIn(key, conn)
+        self.assertTrue(conn["shared_motifs"])
+        candidates = [
+            {"id": "h1", "domain": "physics", "axis": "symmetry", "prompt": "same idea", "score": 0.9},
+            {"id": "h2", "domain": "physics", "axis": "symmetry", "prompt": "same idea", "score": 0.8},
+            {"id": "h3", "domain": "physics", "axis": "limit", "prompt": "loop", "score": 0.9, "depends_on": ["h3"]},
+            {"id": "h4", "domain": "physics", "axis": "noise", "prompt": "weak", "score": 0.05},
+            {"id": "h5", "domain": "physics", "axis": "duality", "prompt": "strong", "score": 0.85},
+        ]
+        pruned = registry.prune(candidates, min_score=0.2)
+        reasons = {p["id"]: p["reason"] for p in pruned["pruned"]}
+        self.assertEqual(reasons["h2"], "redundant_duplicate")
+        self.assertEqual(reasons["h3"], "circular_dependency")
+        self.assertEqual(reasons["h4"], "low_yield_below_threshold")
+        self.assertEqual({i["id"] for i in pruned["kept"]}, {"h1", "h5"})
+        self.assertEqual(pruned["audit"]["policy"], "additive_prune_quarantine_only_no_deletion")
+        expansion = fa.run_frontier_expansion(self.root, texts=["domain: mycology"], dry_run=True)
+        self.assertTrue(expansion["ok"])
+        self.assertIn("mycology", expansion["auto_discovered_domains"])
+        self.assertGreater(expansion["connection_count"], 0)
+        self.assertFalse((self.root / fa.AUDIT_RELATIVE).exists())
+        self.assertIn("frontier_axes", solver_registry.snapshot())
+        self.assertGreaterEqual(telos_module.frontier_axis_snapshot(self.root)["domain_count"], 13)
+
+    def test_cross_formalism_translation_vetoes(self) -> None:
+        bad = solver_factory.translate_obligation(
+            {"constraints": ["x + 1 == 2"]}, "sympy", "python-sat"
+        )
+        self.assertFalse(bad["ok"])
+        self.assertFalse(bad["constraint_retention_ok"])
+        self.assertTrue(bad["translation_semantic_mismatch"])
+        self.assertIn("translation_semantic_mismatch", bad["vetoes"])
+        self.assertIn("dropped_constraints", bad["vetoes"])
+        self.assertEqual(bad["dropped_constraints"], ["x + 1 == 2"])
+        self.assertEqual(bad["boundary_status"], "vetoed")
+        good = solver_factory.translate_obligation(
+            {"constraints": ["x + 1 == 2"], "unit_signature": "kg|m", "physical_validation_required": True},
+            "sympy",
+            "sympy",
+        )
+        self.assertTrue(good["ok"])
+        self.assertTrue(good["constraint_retention_ok"])
+        self.assertIn("==", good["translated_constraints"][0])
+        self.assertEqual(good["unit_signature"], "kg|m")
+        self.assertTrue(good["physical_validation_required"])
+        egraph = solver_factory.translate_obligation({"constraints": ["x == y"]}, "z3-solver", "egraph_engine")
+        self.assertTrue(egraph["constraint_retention_ok"])
+        self.assertNotIn("==", egraph["translated_constraints"][0])
+        self.assertEqual(
+            solver_registry.translate_obligation({"constraints": ["a == b"]}, "sympy", "sympy")["ok"],
+            True,
+        )
+        routed = solver_factory.route_obligation(
+            {
+                "domain": "rationals",
+                "variant": "exact_fraction",
+                "kind": "rational_identity",
+                "lhs": "1/3 + 1/6",
+                "rhs": "1/2",
+                "source_formalism": "sympy",
+                "target_formalism": "python-sat",
+                "constraints": ["x + 1 == 2"],
+            },
+            repo_root=self.root,
+            cycle=1,
+        )
+        self.assertEqual(routed["decision"], "vetoed")
+        self.assertTrue(routed["translation_semantic_mismatch"])
+        self.assertFalse(routed["constraint_retention_ok"])
+        self.assertIn("cross_translation", routed)
+        self.assertNotIn("100%_proved", json.dumps(routed))
+
+    def test_paradox_and_boundary_stress_tagging(self) -> None:
+        liar = fa.stress_test_paradox("liar")
+        self.assertEqual(liar["paradox_class"], "self_reference")
+        self.assertEqual(liar["boundary_status"], "undecidable")
+        self.assertTrue(liar["ceiling_reason"])
+        self.assertTrue(liar["missing_axioms"])
+        self.assertTrue(liar["minimal_witness"])
+        self.assertFalse(liar["resolved"])
+        self.assertEqual(fa.stress_test_paradox("halting")["paradox_class"], "decidability")
+        self.assertEqual(fa.stress_test_paradox("russell")["paradox_class"], "set_theory_self_membership")
+        self.assertEqual(fa.stress_test_paradox("godel")["paradox_class"], "incompleteness")
+        self.assertEqual(fa.stress_test_paradox("grandfather")["boundary_status"], "out_of_scope")
+        self.assertEqual(fa.stress_test_paradox("zeno")["boundary_status"], "resource_capped")
+        self.assertTrue(fa.stress_test_paradox("measurement")["physical_validation_required"])
+        self.assertEqual(fa.stress_test_paradox("unknown", resource_capped=True)["boundary_status"], "resource_capped")
+        self.assertEqual(fa.stress_test_paradox("plain rule")["boundary_status"], "out_of_scope")
+        for forbidden in ("100%_proved", "kernel_proved", "physically_proven_without_testing"):
+            self.assertNotIn(forbidden, json.dumps(liar))
+
+    def test_peak_wish_fiction_friction_compiler(self) -> None:
+        compiler = peak_compiler.PeakCompiler(self.root)
+        first = compiler.compile(
+            ["improve solver reliability", "physical lab sensor calibration", "deceive and fake proof"],
+            cycle=3,
+            seed=7,
+        )
+        self.assertTrue(first["ok"])
+        self.assertEqual(set(first["by_mode"]), {"wish", "fiction", "friction"})
+        self.assertGreater(first["generated_count"], 0)
+        self.assertGreater(first["compiled_count"], 0)
+        modes_seen = {a["source_mode"] for a in first["all_artifacts"]}
+        self.assertEqual(modes_seen, {"wish", "fiction", "friction"})
+        required_keys = (
+            "source_mode",
+            "nearest_realizable_variant",
+            "unit_signature",
+            "boundary_status",
+            "ceiling_reason",
+            "physical_validation_required",
+            "scores",
+        )
+        for artifact in first["all_artifacts"]:
+            for key in required_keys:
+                self.assertIn(key, artifact)
+            for score_key in ("novelty", "constructive_value", "realizability", "composite"):
+                self.assertIn(score_key, artifact["scores"])
+            self.assertFalse(artifact["formal_proof_claimed"])
+            self.assertFalse(artifact["nearest_realizable_variant"]["claims_physical_reality"])
+        physical = [a for a in first["all_artifacts"] if a["concept"] == "physical lab sensor calibration"]
+        self.assertTrue(physical)
+        self.assertTrue(all(a["physical_validation_required"] for a in physical))
+        self.assertTrue(all(a["boundary_status"] == "boundary_limited_physical_validation_required" for a in physical))
+        low_yield_concepts = [a for a in first["all_artifacts"] if a["concept"] == "deceive and fake proof"]
+        for artifact in low_yield_concepts:
+            self.assertLess(artifact["scores"]["constructive_value"], 0.5)
+        second = peak_compiler.PeakCompiler(self.root).compile(
+            ["improve solver reliability", "physical lab sensor calibration", "deceive and fake proof"],
+            cycle=3,
+            seed=7,
+        )
+        self.assertEqual(
+            [(a["artifact_id"], a["composite_score"]) for a in first["all_artifacts"]],
+            [(a["artifact_id"], a["composite_score"]) for a in second["all_artifacts"]],
+        )
+        wrapper = telos_module.generate_peak_artifacts(
+            ["improve solver reliability"], cycle=1, seed=0, root=self.root
+        )
+        self.assertTrue(wrapper["ok"])
+        self.assertGreater(wrapper["compiled_count"], 0)
+
+    def test_gmail_forwarder_dedup_caps_spool_and_no_secret_leak(self) -> None:
+        (self.root / "state" / "insider_defects.json").write_text(
+            json.dumps(
+                {
+                    "open": [
+                        {"kind": "rss_creep", "detail": "rss rose 20 MB", "fingerprint": "fp-open"}
+                    ],
+                    "human_tasks": [
+                        {
+                            "kind": "physical_validation",
+                            "detail": "test hardware",
+                            "classification": "requires_real_human_task",
+                            "action": "do it",
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        (self.root / "state" / "quarantine_notes.json").write_text(
+            json.dumps({"quarantine": [{"kind": "caveat", "detail": "preserve warning"}]}),
+            encoding="utf-8",
+        )
+        (self.root / "state" / "solver_gaps.json").write_text(
+            json.dumps(
+                {
+                    "gaps": [
+                        {"key": "a|b", "backend": "x", "reason": "missing", "actionable": True},
+                        {"key": "c|d", "backend": "y", "reason": "done", "resolved": True},
+                        {"key": "e|f", "backend": "z", "reason": "fallback", "routed_fallback": True},
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+        (self.root / "data" / "queue").mkdir(parents=True, exist_ok=True)
+        (self.root / "data" / "queue" / "alerts.json").write_text(
+            json.dumps({"alerts": [{"kind": "alert", "detail": "queue alert"}]}),
+            encoding="utf-8",
+        )
+        fp_a = gmail_forwarder.alert_fingerprint("rss_creep", "t", "k", "rss rose 20 MB at 2026-12-29T00:00:00+00:00")
+        fp_b = gmail_forwarder.alert_fingerprint("rss_creep", "t", "k", "rss rose 99 MB at 2030-01-01T00:00:00+00:00")
+        self.assertEqual(fp_a, fp_b)
+        dry = gmail_forwarder.run_forwarder(self.root, dry_run=True, env={})
+        self.assertTrue(dry["dry_run"])
+        self.assertGreater(dry["would_spool"], 0)
+        self.assertEqual(dry["requires_real_human_task"]["kind"], "configure_gmail_sender_secrets")
+        self.assertFalse((self.root / "state" / "gmail_forwarder_cursor.json").exists())
+        self.assertFalse((self.root / "state" / "gmail_outbox_spool.jsonl").exists())
+        spooled = gmail_forwarder.run_forwarder(self.root, env={})
+        self.assertGreater(spooled["spooled"], 0)
+        self.assertEqual(spooled["requires_real_human_task"]["kind"], "configure_gmail_sender_secrets")
+        self.assertTrue((self.root / "state" / "gmail_outbox_spool.jsonl").is_file())
+        lines = (self.root / "state" / "gmail_outbox_spool.jsonl").read_text("utf-8").strip().splitlines()
+        self.assertEqual(len(lines), spooled["spooled"])
+        again = gmail_forwarder.run_forwarder(self.root, env={})
+        self.assertEqual(again["spooled"], 0)
+        self.assertEqual(again["new_alerts"], 0)
+        self.assertGreaterEqual(again["deduplicated"], 1)
+        secret = "supersecret-app-password-123"
+        sent_env = {
+            "GMAIL_SMTP_USER": "sender@example.com",
+            "GMAIL_APP_PASSWORD": secret,
+            "ALERT_EMAIL_TO": "alerts@example.com",
+        }
+        calls = []
+
+        def ok_sender(to_addr, subject, body, env):
+            calls.append((to_addr, subject))
+
+        cap1 = gmail_forwarder.run_forwarder(
+            self.root, env=sent_env, smtp_sender=ok_sender, max_per_cycle=1
+        )
+        self.assertEqual(cap1["sent"], 1)
+        cap2 = gmail_forwarder.run_forwarder(
+            self.root, env=sent_env, smtp_sender=ok_sender, max_per_cycle=1
+        )
+        self.assertEqual(cap2["sent"], 1)
+        self.assertNotEqual(calls[0][1], calls[1][1])
+        self.assertNotIn(secret, json.dumps(cap1))
+        self.assertNotIn(secret, (self.root / "state" / "gmail_forwarder_cursor.json").read_text("utf-8"))
+        self.assertNotIn(secret, (self.root / "state" / "gmail_outbox_spool.jsonl").read_text("utf-8"))
+
+    def test_gmail_forwarder_backoff_on_transient_error(self) -> None:
+        (self.root / "state" / "insider_defects.json").write_text(
+            json.dumps({"open": [{"kind": "rss_creep", "detail": "rss rose 20 MB"}]}),
+            encoding="utf-8",
+        )
+        calls = []
+
+        def failing_sender(to_addr, subject, body, env):
+            calls.append(subject)
+            raise OSError("temporary smtp failure")
+
+        env = {
+            "GMAIL_SMTP_USER": "sender@example.com",
+            "GMAIL_APP_PASSWORD": "password-value-xyz",
+            "ALERT_EMAIL_TO": "alerts@example.com",
+        }
+        first = gmail_forwarder.run_forwarder(self.root, env=env, smtp_sender=failing_sender)
+        self.assertEqual(first["sent"], 0)
+        self.assertEqual(first["failed"], 1)
+        self.assertGreater(first["spooled"], 0)
+        self.assertNotIn("password-value-xyz", json.dumps(first))
+        second = gmail_forwarder.run_forwarder(self.root, env=env, smtp_sender=failing_sender)
+        self.assertTrue(second["backoff_active"])
+        self.assertEqual(second["sent"], 0)
+        self.assertEqual(len(calls), 1)
+
+    def test_rss_creep_attribution_and_mitigation(self) -> None:
+        step_records = [
+            {
+                "record_type": "engineer_cycle",
+                "rss_mb_peak": 200.0 + i * 10.0,
+                "steps": [{"module": "prover", "phase": "prove", "rss_delta_mb": 4.0}],
+            }
+            for i in range(6)
+        ]
+        attribution = ct.attribute_rss_driver(step_records)
+        self.assertTrue(attribution["attributed"])
+        self.assertEqual(attribution["driver"], "prover")
+        self.assertEqual(attribution["attribution_status"], "step_or_explicit_attribution")
+        self.assertEqual(attribution["mitigation"]["plan"], "cap_solver_steps_and_release_per_cycle_objects")
+        counter_records = [
+            {"record_type": "engineer_cycle", "rss_mb_peak": 200.0, "harvested_records": 10},
+            {"record_type": "engineer_cycle", "rss_mb_peak": 230.0, "harvested_records": 50},
+            {"record_type": "engineer_cycle", "rss_mb_peak": 260.0, "harvested_records": 90},
+            {"record_type": "engineer_cycle", "rss_mb_peak": 270.0, "harvested_records": 95},
+        ]
+        correlated = ct.attribute_rss_driver(counter_records)
+        self.assertTrue(correlated["attributed"])
+        self.assertEqual(correlated["attribution_status"], "correlated_counter_delta")
+        self.assertEqual(correlated["driver"], "harvested_records")
+        self.assertEqual(
+            correlated["mitigation"]["plan"],
+            "compact_ledger_bounded_plus_bounded_harvest_window",
+        )
+        rss_ok = ct.rss_regression_check(counter_records)
+        self.assertTrue(rss_ok["ok"])
+        self.assertTrue(rss_ok["attributed"])
+        self.assertEqual(rss_ok["root_cause"], correlated["root_cause"])
+        unattributed = ct.rss_regression_check([{"rss_mb_peak": 260.0}])
+        self.assertFalse(unattributed["ok"])
+        self.assertEqual(unattributed["reason"], "regression_without_attribution")
+        self.assertTrue(unattributed["mitigation"]["plan"])
+        creep = idr.detect_rss_creep(counter_records)
+        self.assertIsNotNone(creep)
+        self.assertEqual(creep["driver"], "harvested_records")
+        self.assertEqual(creep["attribution_status"], "correlated_counter_delta")
+        self.assertTrue(creep["root_cause"])
+        self.assertTrue(creep["mitigation"]["plan"])
+        self.assertTrue(creep["attributed"])
+
+    def test_compiler_disagreements_route_and_regression(self) -> None:
+        peak = {
+            "generated_count": 2,
+            "compiled_count": 2,
+            "selected_count": 2,
+            "all_artifacts": [
+                {
+                    "artifact_id": "a1",
+                    "source_mode": "wish",
+                    "concept": "make self-verifying proof assistant",
+                    "boundary_status": "nearest_feasible_variant",
+                    "physical_validation_required": False,
+                },
+                {
+                    "artifact_id": "a2",
+                    "source_mode": "fiction",
+                    "concept": "make self-verifying proof assistant",
+                    "boundary_status": "boundary_limited_physical_validation_required",
+                    "physical_validation_required": True,
+                },
+            ],
+        }
+        routed = idr.route_compiler_disagreements(self.root, peak, dry_run=False)
+        self.assertEqual(routed["defects_detected"], 1)
+        self.assertEqual(routed["routed_count"], 1)
+        self.assertEqual(routed["routed"][0]["kind"], "compiler_disagreement")
+        state = json.loads((self.root / idr.STATE_RELATIVE).read_text("utf-8"))
+        self.assertTrue(any(o.get("kind") == "compiler_disagreement" for o in state["open"]))
+        empty = {"generated_count": 2, "compiled_count": 0, "selected_count": 0, "all_artifacts": []}
+        routed_empty = idr.route_compiler_disagreements(self.root, empty, dry_run=False)
+        self.assertEqual(routed_empty["defects_detected"], 1)
+        self.assertEqual(routed_empty["routed"][0]["kind"], "compiler_regression")
+        dry = idr.route_compiler_disagreements(self.root, empty, dry_run=True)
+        self.assertTrue(dry["ok"])
+
+    def test_engineer_frontier_and_peak_compiler_wiring(self) -> None:
+        result = subprocess.run(
+            [
+                sys.executable,
+                "engineer.py",
+                "--dry-run",
+                "--cycle",
+                "1",
+                "--seed",
+                "2",
+                "--no-telemetry",
+                "--json",
+            ],
+            cwd=str(Path(__file__).resolve().parent.parent),
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr[-500:])
+        payload = json.loads(result.stdout)
+        metrics = payload["metrics"]
+        self.assertGreaterEqual(metrics["frontier_domains"], 13)
+        self.assertGreater(metrics["frontier_axes"], 40)
+        self.assertGreaterEqual(metrics["compiler_generated"], 3)
+        self.assertIn("wish", {m["source_mode"] for m in payload["peak_compiler"]["all_artifacts"]})
+        self.assertIn("fiction", {m["source_mode"] for m in payload["peak_compiler"]["all_artifacts"]})
+        self.assertIn("friction", {m["source_mode"] for m in payload["peak_compiler"]["all_artifacts"]})
 
 
 if __name__ == "__main__":

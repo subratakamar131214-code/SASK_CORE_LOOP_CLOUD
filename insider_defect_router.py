@@ -249,7 +249,6 @@ def detect_rss_creep(
     """Detect monotonic memory creep and attribute the top driver module."""
     recent = [r for r in list(records)[-max(1, int(window)) :] if isinstance(r, Mapping)]
     series: List[float] = []
-    drivers: Dict[str, float] = {}
     for record in recent:
         value = record.get("rss_mb_peak")
         if value is None:
@@ -260,18 +259,6 @@ def detect_rss_creep(
             number = None
         if number is not None:
             series.append(number)
-        steps = record.get("steps")
-        if isinstance(steps, list):
-            for step in steps:
-                if not isinstance(step, Mapping):
-                    continue
-                try:
-                    delta = float(step.get("rss_delta_mb") or 0.0)
-                except (TypeError, ValueError):
-                    continue
-                if delta > 0:
-                    module = str(step.get("module") or step.get("phase") or "core")
-                    drivers[module] = drivers.get(module, 0.0) + delta
     if len(series) < 4:
         return None
     first = series[0]
@@ -279,16 +266,37 @@ def detect_rss_creep(
     delta = last - first
     if delta < float(delta_mb) and last < float(peak_cap_mb):
         return None
-    driver = max(sorted(drivers.items()), key=lambda pair: pair[1], default=("unknown", 0.0))
+    attribution: Dict[str, Any] = {
+        "attributed": False,
+        "attribution_status": "unattributed",
+        "driver": "unknown",
+        "driver_delta": 0.0,
+        "root_cause": "unattributed rss peak",
+        "mitigation": {
+            "plan": "enforce_bounded_ledger_and_attach_steps_rss_delta_mb_telemetry",
+            "automatic": True,
+        },
+    }
+    try:
+        import cycle_telemetry as _ct
+
+        attribution = _ct.attribute_rss_driver(recent)
+    except Exception:
+        pass
+    driver_name = str(attribution.get("driver") or "unknown")
     return _defect(
         "rss_creep",
-        f"rss_mb_peak rose {delta:.1f} MB over {len(series)} cycles (last {last:.1f} MB, driver {driver[0]})",
+        f"rss_mb_peak rose {delta:.1f} MB over {len(series)} cycles (last {last:.1f} MB, driver {driver_name})",
         key="rss_creep",
         severity="defect",
         delta_mb=round(delta, 3),
         last_mb=round(last, 3),
-        driver=driver[0],
-        driver_delta_mb=round(driver[1], 3),
+        driver=driver_name,
+        driver_delta_mb=round(float(attribution.get("driver_delta", 0.0) or 0.0), 3),
+        attribution_status=attribution.get("attribution_status"),
+        root_cause=attribution.get("root_cause"),
+        mitigation=attribution.get("mitigation"),
+        attributed=bool(attribution.get("attributed")),
     )
 
 
@@ -655,6 +663,16 @@ def _missing_backend_closed(repo_root: Path, key: str) -> bool:
 def classify_human_task(defect: Mapping[str, Any]) -> Optional[Dict[str, str]]:
     """Return ``requires_real_human_task`` info when no code fix can resolve it."""
     kind = str(defect.get("kind") or "").strip().lower()
+    if kind in (
+        "compiler_disagreement",
+        "compiler_regression",
+        "rss_creep",
+        "spec_drift",
+        "translation_semantic_mismatch",
+        "dropped_constraint",
+        "unit_mismatch",
+    ):
+        return None
     if kind in HUMAN_TASK_ACTIONS:
         return {
             "kind": kind,
@@ -1315,6 +1333,92 @@ class DefectRouter:
         }
 
 
+def route_compiler_disagreements(
+    repo_root: Optional[Path | str],
+    peak_result: Optional[Mapping[str, Any]],
+    *,
+    apply_surgical: bool = False,
+    dry_run: bool = True,
+) -> Dict[str, Any]:
+    """Route wish/fiction/friction disagreements and compiler regressions."""
+    root = Path(repo_root) if repo_root is not None else ROOT
+    if not isinstance(peak_result, Mapping):
+        return {"ok": False, "reason": "missing_peak_result", "defects_detected": 0}
+    artifacts = [
+        dict(item)
+        for item in (
+            peak_result.get("all_artifacts")
+            or peak_result.get("artifacts")
+            or []
+        )
+        if isinstance(item, Mapping)
+    ]
+    defects: List[Dict[str, Any]] = []
+    grouped: Dict[str, List[Mapping[str, Any]]] = {}
+    for artifact in artifacts:
+        concept = str(artifact.get("concept") or "")
+        grouped.setdefault(concept, []).append(artifact)
+        if artifact.get("physical_validation_required") is False and str(artifact.get("boundary_status")).startswith("boundary_limited_physical"):
+            defects.append(
+                _defect(
+                    "spec_drift",
+                    "physical artifact lost physical_validation_required=true",
+                    key=str(artifact.get("artifact_id") or "peak_compiler"),
+                    target="compiler/peak_compiler.py",
+                )
+            )
+    for concept, items in grouped.items():
+        if len(items) < 2:
+            continue
+        statuses = {
+            str(item.get("source_mode")): str(item.get("boundary_status"))
+            for item in items
+        }
+        physical_flags = {
+            str(item.get("source_mode")): bool(item.get("physical_validation_required"))
+            for item in items
+        }
+        if len(set(statuses.values())) > 1 or len(set(physical_flags.values())) > 1:
+            key = hashlib.sha256(concept.strip().lower().encode("utf-8")).hexdigest()[:16]
+            safe_statuses = {
+                mode: status.replace("physical_validation", "phys_check").replace("physical", "phys")
+                for mode, status in statuses.items()
+            }
+            defects.append(
+                _defect(
+                    "compiler_disagreement",
+                    f"wish/fiction/friction disagree on boundary for '{concept[:120]}': "
+                    f"status={safe_statuses} phys={physical_flags}",
+                    key=key,
+                    target="compiler/peak_compiler.py",
+                    severity="defect",
+                )
+            )
+    generated = int(peak_result.get("generated_count", 0) or 0)
+    compiled = int(peak_result.get("compiled_count", 0) or 0)
+    selected = int(peak_result.get("selected_count", 0) or 0)
+    if generated > 0 and (compiled == 0 or selected == 0):
+        defects.append(
+            _defect(
+                "compiler_regression",
+                f"peak compiler produced no surviving artifacts (generated={generated}, compiled={compiled}, selected={selected})",
+                key="peak_compiler_empty_output",
+                target="compiler/peak_compiler.py",
+                severity="defect",
+            )
+        )
+    router = DefectRouter(root)
+    observed = router.observe(defects, apply_surgical=apply_surgical, dry_run=dry_run)
+    return {
+        "ok": True,
+        "defects_detected": len(defects),
+        "captured_count": observed.get("captured_count", 0),
+        "routed_count": observed.get("routed_count", 0),
+        "quarantined_count": observed.get("quarantined_count", 0),
+        "routed": observed.get("routed") or [],
+    }
+
+
 def run_cycle(
     repo_root: Optional[Path | str] = None,
     *,
@@ -1341,6 +1445,15 @@ def run_cycle(
     result["reconciled"] = reconciled
     result["summary"] = router.summary()
     result["defects_detected"] = len(defects)
+    try:
+        from scripts.inbox_gmail_forwarder import run_forwarder
+
+        result["inbox_forwarder"] = run_forwarder(root, dry_run=dry_run)
+    except Exception as exc:  # pragma: no cover - non-blocking hook
+        result["inbox_forwarder"] = {
+            "ok": False,
+            "reason": f"forwarder_error:{type(exc).__name__}",
+        }
     return result
 
 

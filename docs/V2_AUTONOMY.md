@@ -439,6 +439,44 @@ defects each bounded cycle with no external LLM calls.
   origin `telemetry`, so it never counts as organic abstention. Per-origin
   outcome windows are rebuilt from harvested shards, clearing stale noisy
   windows without rewriting shard files.
+- **Multi-axis frontier registry:** `frontier_axes.py` exposes an extensible
+  domain/axis registry (math, physics, theoretical frameworks, materials,
+  chemistry, biology, imagination, cognition/semantics, meta-theories,
+  paradoxes, algorithms, systems architecture, wishing) plus auto-discovered
+  domains from goals/telemetry. It generates deterministic hypotheses and
+  structural cross-domain connections, prunes redundant/circular/low-yield
+  working-set candidates in place (audit only, no deletion), and stress-tests
+  paradoxes with `paradox_class`, `ceiling_reason`, `missing_axioms`, and a
+  minimal witness. `solver_registry.snapshot()` includes `frontier_axes`.
+- **Cross-formalism translation:** `solver_factory.translate_obligation`
+  (also exposed through `solver_registry.translate_obligation`) translates
+  constraints deterministically across `sympy`, `egraph_engine`, `z3-solver`,
+  `python-sat`, `ortools`, and `micro_solver`, carrying `source_formalism`,
+  `target_formalism`, `constraint_retention_ok`, `unit_signature`, `spec_drift`,
+  and `translation_semantic_mismatch` vetoes. Lossy translations drop only the
+  unrepresentable constraints and mark the result `vetoed`.
+- **Peak wish/fiction/friction compiler:** `compiler/peak_compiler.py`
+  generates deterministic `wish`, `fiction`, and `friction` artifacts scored on
+  `novelty`, `constructive_value`, and `realizability`. Every artifact carries
+  `source_mode`, `nearest_realizable_variant`, `unit_signature`,
+  `boundary_status`, `ceiling_reason`, and `physical_validation_required` where
+  physical/lab validation applies. `engineer.py` runs frontier expansion and
+  the peak compiler each cycle and routes disagreements/regressions to
+  `insider_defect_router.route_compiler_disagreements`.
+- **Unified Gmail forwarder:** `scripts/inbox_gmail_forwarder.py` watches
+  `state/insider_defects.json`, `state/quarantine*`, `state/solver_gaps.json`,
+  human tasks, and discovered `state/`/`data/` queues. It dedups by canonical
+  fingerprint in `state/gmail_forwarder_cursor.json`, enforces bounded
+  per-cycle send caps and transient-error backoff, and uses env-only SMTP
+  (`GMAIL_SMTP_USER`, `GMAIL_APP_PASSWORD`, `ALERT_EMAIL_TO`). Without secrets
+  it records `requires_real_human_task: configure_gmail_sender_secrets`, spools
+  to `state/gmail_outbox_spool.jsonl`, and exits 0. Non-blocking hooks live in
+  `scripts/relay_loop.py` and `insider_defect_router.run_cycle`.
+- **RSS creep attribution:** `cycle_telemetry.attribute_rss_driver` attributes
+  RSS peaks from per-step deltas, explicit drivers, or correlated counter
+  deltas (e.g. `harvested_records`), and returns a concrete mitigation plan
+  (`compact_ledger_bounded_plus_bounded_harvest_window`, step caps). Unattributed
+  peaks stay flagged as `regression_without_attribution`.
 
 ## 6. Public-safety invariants
 

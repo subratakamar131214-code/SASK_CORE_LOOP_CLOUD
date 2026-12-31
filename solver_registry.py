@@ -23,6 +23,7 @@ import importlib.util
 import json
 import os
 import shutil
+from pathlib import Path
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
@@ -824,6 +825,39 @@ def required_pairs() -> List[Tuple[str, str]]:
     return pairs
 
 
+def domain_axis_registry(repo_root: Optional[Path | str] = None) -> Dict[str, Any]:
+    """Return the extensible multi-axis domain registry snapshot."""
+    try:
+        import frontier_axes
+
+        return frontier_axes.domain_registry(repo_root)
+    except Exception:
+        return {
+            "version": 1,
+            "domains": {},
+            "domain_count": 0,
+            "axis_count": 0,
+            "axes": [],
+            "auto_discovered_domains": [],
+            "auto_discovered_count": 0,
+            "registry_extensible": True,
+        }
+
+
+def translate_obligation(
+    obligation: Mapping[str, Any],
+    source_formalism: str,
+    target_formalism: str,
+    **kwargs: Any,
+) -> Dict[str, Any]:
+    """Facade wrapper for deterministic cross-math translation."""
+    import solver_factory
+
+    return solver_factory.translate_obligation(
+        obligation, source_formalism, target_formalism, **kwargs
+    )
+
+
 def snapshot() -> Dict[str, Any]:
     entries = registry_entries()
     problems: Dict[str, List[str]] = {}
@@ -849,6 +883,7 @@ def snapshot() -> Dict[str, Any]:
         ),
         "heavy_slot_aliases": dict(HEAVY_SLOT_ALIASES),
         "simulator_env_flag": SIMULATOR_ENV_FLAG,
+        "frontier_axes": domain_axis_registry(),
         "metadata_valid": not problems,
         "metadata_problems": problems,
         "domain_variant_coverage": {
