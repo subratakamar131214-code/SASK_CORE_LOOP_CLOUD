@@ -798,9 +798,10 @@ class TestOrganicSignalAndCeiling(unittest.TestCase):
                 {"name": "ortools", "available": True},
             ]
         }
-        reconciled = solver_factory.reconcile_gaps(
-            self.root, registry_snapshot=snap
-        )
+        with mock.patch.object(solver_registry, "runtime_probe", return_value=True):
+            reconciled = solver_factory.reconcile_gaps(
+                self.root, registry_snapshot=snap
+            )
         self.assertEqual(reconciled["pending_deferred_gaps"], 0)
         self.assertTrue(reconciled["resolved"])
         saved = json.loads(gaps_path.read_text("utf-8"))
@@ -2361,6 +2362,33 @@ class TestInsiderDefectRouterAndReportLinter(unittest.TestCase):
         self.assertEqual(inv["lines"], 4)
         self.assertGreaterEqual(ct.MEMORY_INVARIANTS["max_ledger_lines"], 100)
         self.assertIn("max_steps_per_record", ct.MEMORY_INVARIANTS)
+        self.assertEqual(ct.MEMORY_INVARIANTS["max_ledger_lines"], 20000)
+        self.assertTrue(ct.compact_ledger_bounded(ledger, max_lines=20000)["ok"])
+        rss_ok = ct.rss_regression_check(
+            [
+                {
+                    "rss_mb_peak": 260.0,
+                    "steps": [{"module": "prover", "rss_delta_mb": 60.0}],
+                }
+            ]
+        )
+        self.assertTrue(rss_ok["ok"])
+        self.assertEqual(rss_ok["driver"], "prover")
+        rss_unattributed = ct.rss_regression_check([{"rss_mb_peak": 260.0}])
+        self.assertFalse(rss_unattributed["ok"])
+        self.assertEqual(rss_unattributed["reason"], "regression_without_attribution")
+        non_solver_records = [
+            {"record_type": "fence_cache_hit"},
+            {"record_type": "fence_audit"},
+            {"record_type": "recovery_gap"},
+            {"record_type": "unit_check_probe", "rss_mb_peak": 198.0},
+        ]
+        inv = ct.memory_and_signal_invariants(
+            self.root, ledger_path=ledger, telemetry_records=non_solver_records
+        )
+        self.assertTrue(inv["signal"]["ok"])
+        self.assertEqual(inv["signal"]["non_solver_in_organic_count"], 0)
+        self.assertTrue(inv["rss"]["ok"])
 
     def test_organic_signal_excludes_nonsolver_telemetry_noise(self) -> None:
         rows = [
@@ -2535,6 +2563,7 @@ class TestInsiderDefectRouterAndReportLinter(unittest.TestCase):
                     "reason": reason,
                     "resolved": True,
                     "resolved_reason": "demand_triggered_optional_install",
+                    "parity_check_passed": True,
                 }
             )
         for key, backend, tool in (
@@ -2707,6 +2736,269 @@ class TestInsiderDefectRouterAndReportLinter(unittest.TestCase):
         state_text = (self.root / idr.STATE_RELATIVE).read_text("utf-8")
         self.assertIn("unverified anomaly kept", state_text)
         self.assertIn("bounded fallback not proven", state_text)
+
+    def test_anti_masking_reconciliation_guard(self) -> None:
+        gaps = [
+            {
+                "key": "dimensional_analysis|unit_check",
+                "domain": "dimensional_analysis",
+                "variant": "unit_check",
+                "backend": "pint",
+                "reason": "optional_package_missing:pint",
+                "resolved": True,
+                "resolved_reason": "optional_package_available",
+            },
+            {
+                "key": "proof|dependent_type_theory",
+                "domain": "proof",
+                "variant": "dependent_type_theory",
+                "backend": "coq",
+                "reason": "external_toolchain_missing:coqc",
+                "routed_fallback": True,
+                "unprovisioned_heavy_slot": True,
+                "external_prover_provisioned": False,
+                "boundary_status": "missing_backend",
+                "capability_wired": True,
+                "fallback_route": "unprovisioned_heavy_slot_bounded_micro_solver",
+            },
+            {
+                "key": "proof|higher_order_logic",
+                "domain": "proof",
+                "variant": "higher_order_logic",
+                "backend": "isabelle",
+                "reason": "external_toolchain_missing:isabelle",
+                "routed_fallback": True,
+                "unprovisioned_heavy_slot": True,
+                "capability_wired": True,
+                "fallback_route": "unprovisioned_heavy_slot_bounded_micro_solver",
+            },
+        ]
+        gaps_path = self.root / "state" / "solver_gaps.json"
+        gaps_path.write_text(
+            json.dumps({"version": 1, "gaps": gaps}, indent=2), encoding="utf-8"
+        )
+        router = idr.DefectRouter(self.root)
+        router.observe(
+            [
+                {
+                    "kind": "missing_backend",
+                    "target": "solver_factory",
+                    "key": "dimensional_analysis|unit_check",
+                    "detail": "gap dimensional_analysis|unit_check: optional_package_missing:pint",
+                },
+                {
+                    "kind": "missing_backend",
+                    "target": "solver_factory",
+                    "key": "proof|dependent_type_theory",
+                    "detail": "gap proof|dependent_type_theory: external_toolchain_missing:coqc",
+                },
+                {
+                    "kind": "missing_backend",
+                    "target": "solver_factory",
+                    "key": "proof|higher_order_logic",
+                    "detail": "gap proof|higher_order_logic: external_toolchain_missing:isabelle",
+                },
+            ]
+        )
+        with mock.patch.object(solver_registry, "runtime_probe", return_value=False):
+            cleared = router.reconcile_closed(self.root, [])
+        # Unverified resolved flag and incomplete heavy metadata must not vanish.
+        self.assertEqual(cleared["closed_count"], 1)
+        self.assertEqual(cleared["blocked_count"], 2)
+        reasons = {item["key"]: item["blocked_reason"] for item in cleared["blocked_closures"]}
+        self.assertEqual(
+            reasons.get("dimensional_analysis|unit_check"),
+            "resolved_without_runtime_or_parity_verification",
+        )
+        self.assertEqual(
+            reasons.get("proof|higher_order_logic"),
+            "routed_fallback_missing_boundary_metadata",
+        )
+        self.assertEqual(router.summary()["open_count"], 2)
+
+        # Passing parity evidence closes the optional gap; complete heavy metadata closes.
+        gaps[0]["parity_check_passed"] = True
+        gaps_path.write_text(
+            json.dumps({"version": 1, "gaps": gaps}, indent=2), encoding="utf-8"
+        )
+        router2 = idr.DefectRouter(self.root)
+        router2.observe(
+            [
+                {
+                    "kind": "missing_backend",
+                    "target": "solver_factory",
+                    "key": "dimensional_analysis|unit_check",
+                    "detail": "gap dimensional_analysis|unit_check: optional_package_missing:pint",
+                }
+            ]
+        )
+        with mock.patch.object(solver_registry, "runtime_probe", return_value=False):
+            verified = router2.reconcile_closed(self.root, [])
+        self.assertEqual(verified["closed_count"], 1)
+
+        # reconcile_gaps refuses to mark a gap resolved when the claim fails probe.
+        probe_gap = {
+            "key": "logic|cnf_sat",
+            "domain": "logic",
+            "variant": "cnf_sat",
+            "backend": "python-sat",
+            "reason": "optional_package_missing:python-sat",
+            "deferred": True,
+        }
+        gaps_path.write_text(
+            json.dumps({"version": 1, "gaps": [probe_gap]}, indent=2), encoding="utf-8"
+        )
+        snap = {
+            "backends": [
+                {
+                    "name": "python-sat",
+                    "domain": ["logic", "boolean"],
+                    "variant": ["cnf_sat"],
+                    "available": True,
+                    "gate_eligible": True,
+                    "maturity_tier": "stable",
+                    "probe": {"kind": "module", "value": "pysat"},
+                }
+            ]
+        }
+        with mock.patch.object(solver_registry, "runtime_probe", return_value=False):
+            blocked = solver_factory.reconcile_gaps(self.root, registry_snapshot=snap)
+        self.assertEqual(blocked["changed"], 0)
+        self.assertEqual(
+            [item["key"] for item in blocked["blocked_closures"]], ["logic|cnf_sat"]
+        )
+        saved = json.loads(gaps_path.read_text("utf-8"))["gaps"][0]
+        self.assertFalse(saved.get("resolved", False))
+        self.assertEqual(
+            saved.get("closure_blocked_reason"), "backend_availability_not_verified"
+        )
+
+    def test_live_stream_quarantine_parity(self) -> None:
+        live = idr.audit_live_quarantine()
+        self.assertTrue(live["ok"], live)
+        self.assertEqual(live["dropped_count"], 0)
+        self.assertEqual(live["report_misclassified_missing_backend"], 0)
+        self.assertEqual(live["router_routed_missing_backend"], 0)
+        self.assertGreater(live["router_quarantined_count"], 0)
+        self.assertGreater(live["router_open_count"], 0)
+        self.assertTrue(live["preserved_in_cleaned_text"])
+
+        _write_jsonl(
+            self.root / "cycle_telemetry.jsonl",
+            [
+                {
+                    "record_type": "engineer_cycle",
+                    "cycle": 9,
+                    "spec_drift": "captured live drift",
+                    "translation_semantic_mismatch": "captured live mismatch",
+                    "unit_mismatch": "captured unit warning",
+                }
+            ],
+        )
+        with_real = idr.audit_live_quarantine(repo_root=self.root)
+        self.assertTrue(with_real["ok"], with_real)
+        self.assertEqual(with_real["real_records_checked"], 1)
+
+        # Simulated over-scrub: protected line dropped from output and router state.
+        text = "\n".join(
+            [
+                "All gates passed",
+                "Warning caveat: bounded result not proven for coqc",
+            ]
+        )
+        fake_lint = {
+            "cleaned_text": "All gates passed",
+            "quarantined": [],
+        }
+        violations = report_linter.quarantine_parity_violations(
+            text,
+            lint_result=fake_lint,
+            router_quarantine=[],
+            router_open=[],
+        )
+        self.assertEqual(len(violations), 1)
+        self.assertIn("dropped_from_output_quarantine_and_open", violations[0]["reason"])
+
+    def test_requires_real_human_task_external_wall_classification(self) -> None:
+        external_cases = [
+            {"kind": "secret_provisioning", "detail": "missing API secret in environment"},
+            {"kind": "billing", "detail": "provider quota lockout exceeded rate limit 429"},
+            {"kind": "hardware", "detail": "physical hardware assembly required"},
+            {"kind": "legal_policy", "detail": "policy decision approval required"},
+            {
+                "kind": "missing_backend",
+                "detail": "coqc external_prover provisioning requested outside runner limits",
+            },
+        ]
+        for case in external_cases:
+            info = idr.classify_human_task(case)
+            self.assertIsNotNone(info, case)
+            self.assertEqual(info["classification"], "requires_real_human_task")
+            self.assertTrue(info["action"])
+        autonomous_cases = [
+            {"kind": "unit_mismatch", "detail": "gap length|unit_check: incompatible units"},
+            {"kind": "spec_drift", "detail": "solver_factory drift detected"},
+            {"kind": "translation_semantic_mismatch", "detail": "meaning changed"},
+            {"kind": "rss_creep", "detail": "rss rose 20 MB over 5 cycles"},
+            {
+                "kind": "missing_backend",
+                "detail": "coq missing but bounded fallback available",
+                "routed_fallback": True,
+            },
+        ]
+        for case in autonomous_cases:
+            self.assertIsNone(idr.classify_human_task(case), case)
+        router = idr.DefectRouter(self.root)
+        result = router.observe(external_cases[:2])
+        self.assertEqual(result["human_task_count"], 2)
+        self.assertEqual(result["routed_count"], 0)
+
+    def test_rollback_circuit_breaker_trips_after_repeated_failures(self) -> None:
+        self._copy_target("report_linter.py")
+        veto_stub = lambda *_args, **_kwargs: {
+            "ok": False,
+            "checks": {},
+            "vetoes": ["shadow_failed:verify"],
+        }
+        router = idr.DefectRouter(self.root, surgical_runner=veto_stub)
+        defect = {
+            "kind": "false_closure_header",
+            "target": "report_linter",
+            "key": "false_closure",
+            "detail": "forbidden closure tag present: 100%_proved",
+        }
+        first = router.observe([defect], apply_surgical=True)
+        self.assertEqual(first["routed_count"], 1)
+        self.assertEqual(first["quarantined_count"], 0)
+        second = router.observe([defect], apply_surgical=True)
+        self.assertEqual(second["quarantined_count"], 0)
+        third = router.observe([defect], apply_surgical=True)
+        self.assertEqual(third["quarantined_count"], 1)
+        quarantine_entry = third["quarantined"][0]
+        self.assertEqual(quarantine_entry["reason"], "rollback_circuit_breaker_tripped")
+        self.assertEqual(quarantine_entry["rollback_reason"], "shadow_veto")
+        self.assertEqual(quarantine_entry["attempts"], 3)
+        summary = router.summary()
+        self.assertEqual(summary["open_count"], 0)
+        self.assertEqual(summary["quarantine_count"], 1)
+        self.assertTrue(
+            any(
+                item.get("quarantine_reason") == "rollback_circuit_breaker_tripped"
+                and item.get("rollback_reason") == "shadow_veto"
+                for item in json.loads(
+                    (self.root / idr.STATE_RELATIVE).read_text("utf-8")
+                )["quarantine"]
+            )
+        )
+        breaker = ssu.rollback_circuit_breaker(
+            self.root, fingerprint=quarantine_entry["fingerprint"]
+        )
+        self.assertTrue(breaker["tripped"])
+        self.assertEqual(breaker["consecutive_rollbacks"], 3)
+        self.assertEqual(breaker["last_rollback_reason"], "shadow_veto")
+        fourth = router.observe([defect], apply_surgical=True)
+        self.assertEqual(fourth["quarantined_count"], 0)
+        self.assertGreaterEqual(fourth["duplicates_suppressed"], 1)
 
 
 if __name__ == "__main__":

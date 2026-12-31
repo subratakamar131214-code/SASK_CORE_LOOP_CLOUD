@@ -42,6 +42,14 @@ REGRESSIONS_RELATIVE = Path("state") / "insider_regressions.json"
 MAX_OPEN = 100
 MAX_SEEN = 500
 MAX_REGRESSIONS = 200
+CIRCUIT_BREAKER_MAX_ATTEMPTS = 3
+ROLLBACK_REASONS = frozenset(
+    {
+        "schema_rejected",
+        "shadow_veto",
+        "post_apply_regression_rolled_back",
+    }
+)
 
 DEFAULT_TARGETS: Dict[str, str] = {
     "false_closure_header": "report_linter",
@@ -70,15 +78,19 @@ HUMAN_TASK_ACTIONS: Dict[str, str] = {
     "external_account": "Provision the external account or API credentials in the environment.",
     "secret_provisioning": "Create and set the required secret in the environment or CI secrets store.",
     "billing": "Resolve billing, quota, or paid-tier account settings with the provider.",
+    "quota_lockout": "Resolve the quota or rate lockout with the provider account.",
     "legal_policy": "Make the legal or policy decision required for this change.",
     "external_world_action": "Perform the required real-world action outside the machine.",
     "manual_provisioning": "Manually provision the external toolchain or service.",
+    "external_prover_provisioning": "Provision the external prover toolchain outside GitHub Actions runner limits.",
 }
 _HUMAN_KEYWORDS = (
     ("physical_validation", "physical_validation"),
     ("hardware", "hardware"),
     ("external_account", "external_account"),
+    ("credential", "external_account"),
     ("billing", "billing"),
+    ("quota", "quota_lockout"),
     ("secret", "secret_provisioning"),
     ("legal", "legal_policy"),
     ("policy", "legal_policy"),
@@ -318,11 +330,36 @@ def detect_state_defects(
     for gap in gaps.get("gaps") or []:
         if not isinstance(gap, Mapping):
             continue
-        if gap.get("resolved") is True or gap.get("routed_fallback") is True:
-            continue
         reason = str(gap.get("reason") or "").lower()
         key = str(gap.get("key") or f"{gap.get('domain')}|{gap.get('variant')}")
         backend = str(gap.get("backend") or "")
+        routed_fallback = gap.get("routed_fallback") is True
+        if routed_fallback and not _gap_routed_fallback_valid(gap):
+            defects.append(
+                _defect(
+                    "missing_backend",
+                    f"gap {key}: routed_fallback missing required boundary metadata",
+                    key=key,
+                    backend=backend,
+                    reason=reason,
+                )
+            )
+            continue
+        if gap.get("resolved") is True and not _gap_resolution_verified(gap):
+            # Unverified resolved flags are stale/ambiguous; keep them visible.
+            if not _gap_capability_route_declared(key):
+                defects.append(
+                    _defect(
+                        "missing_backend",
+                        f"gap {key}: resolved flag lacks runtime or parity verification",
+                        key=key,
+                        backend=backend,
+                        reason=reason,
+                    )
+                )
+                continue
+        if gap.get("resolved") is True or routed_fallback:
+            continue
         capability_fallback = bool(
             gap.get("capability_wired") and gap.get("fallback_route")
         )
@@ -443,6 +480,35 @@ def detect_state_defects(
                     key="counterexample_regression",
                 )
             )
+        if record.get("spec_drift"):
+            defects.append(
+                _defect(
+                    "spec_drift",
+                    f"live telemetry spec_drift: {record.get('spec_drift')}",
+                    key="live_spec_drift",
+                )
+            )
+        if record.get("translation_semantic_mismatch"):
+            defects.append(
+                _defect(
+                    "translation_semantic_mismatch",
+                    f"live telemetry translation mismatch: {record.get('translation_semantic_mismatch')}",
+                    key="live_translation_semantic_mismatch",
+                )
+            )
+        if record.get("unit_mismatch") or record.get("constraint_warning"):
+            defects.append(
+                _defect(
+                    "unit_mismatch",
+                    f"live telemetry unit/constraint warning: {record.get('unit_mismatch') or record.get('constraint_warning')}",
+                    key="live_unit_constraint_warning",
+                    severity="warning",
+                    preserve=True,
+                    preserve_text=str(
+                        record.get("unit_mismatch") or record.get("constraint_warning")
+                    ),
+                )
+            )
         if record.get("physical_validation_required") is True:
             defects.append(
                 _defect(
@@ -487,8 +553,41 @@ def _backend_available(backend: str) -> bool:
     return bool(entry is not None and entry.get("available"))
 
 
-def _missing_backend_closed(repo_root: Path, key: str) -> bool:
-    """Return True when a missing-backend key is resolved or explicitly routed."""
+def _gap_capability_route_declared(key: str) -> bool:
+    return _capability_fallback_route(key) is not None
+
+
+def _gap_resolution_verified(gap: Mapping[str, Any]) -> bool:
+    """A resolved gap needs runtime evidence or a passing parity/counterexample check."""
+    if gap.get("parity_check_passed") is True or gap.get("counterexample_check_passed") is True:
+        return True
+    if gap.get("runtime_verified") is True and gap.get("verified_at"):
+        return True
+    backend = str(gap.get("backend") or "").strip().lower()
+    if not backend:
+        return False
+    try:
+        import solver_registry
+
+        entry = solver_registry.get_backend(backend)
+        return bool(solver_registry.runtime_probe(backend, entry))
+    except Exception:
+        return False
+
+
+def _gap_routed_fallback_valid(gap: Mapping[str, Any]) -> bool:
+    """Heavy routed fallbacks must carry explicit unprovisioned boundary metadata."""
+    return bool(
+        gap.get("routed_fallback") is True
+        and gap.get("unprovisioned_heavy_slot") is True
+        and gap.get("external_prover_provisioned") is False
+        and bool(gap.get("boundary_status"))
+        and bool(gap.get("fallback_route") or gap.get("capability_wired"))
+    )
+
+
+def _missing_backend_closure_check(repo_root: Path, key: str) -> Dict[str, Any]:
+    """Return guarded closure decision with evidence or blocking reason."""
     gaps = _load_json(repo_root / "state" / "solver_gaps.json")
     for gap in gaps.get("gaps") or []:
         if not isinstance(gap, Mapping):
@@ -496,22 +595,61 @@ def _missing_backend_closed(repo_root: Path, key: str) -> bool:
         gap_key = str(gap.get("key") or f"{gap.get('domain')}|{gap.get('variant')}")
         if gap_key != key:
             continue
-        if gap.get("resolved") is True or gap.get("routed_fallback") is True:
-            return True
-        if gap.get("capability_wired") and gap.get("fallback_route"):
-            return True
+        if gap.get("resolved") is True:
+            if _gap_resolution_verified(gap):
+                return {
+                    "closed": True,
+                    "evidence": "verified_runtime_or_parity_resolution",
+                }
+            return {
+                "closed": False,
+                "reason": "resolved_without_runtime_or_parity_verification",
+            }
+        if gap.get("routed_fallback") is True:
+            if _gap_routed_fallback_valid(gap):
+                return {
+                    "closed": True,
+                    "evidence": "routed_heavy_slot_fallback_with_boundary_metadata",
+                }
+            return {
+                "closed": False,
+                "reason": "routed_fallback_missing_boundary_metadata",
+            }
         backend = str(gap.get("backend") or "").strip().lower()
         if backend:
             try:
                 import solver_registry
 
                 entry = solver_registry.get_backend(backend)
+                runtime_ok = bool(solver_registry.runtime_probe(backend, entry))
             except Exception:
-                entry = None
-            if entry is not None and entry.get("available"):
-                return True
-        break
-    return bool(_capability_fallback_route(key))
+                runtime_ok = False
+            if runtime_ok:
+                return {"closed": True, "evidence": "verified_backend_available"}
+        return {
+            "closed": False,
+            "reason": "gap_open_or_missing_verification",
+        }
+    route = _capability_fallback_route(key)
+    if route is not None:
+        backend = str(route.get("backend") or "").strip().lower()
+        try:
+            import solver_registry
+
+            if backend and solver_registry.runtime_probe(backend):
+                return {"closed": True, "evidence": "verified_capability_backend_available"}
+        except Exception:
+            pass
+        return {
+            "closed": False,
+            "reason": "no_gap_record_and_capability_not_verified",
+        }
+    return {"closed": False, "reason": "no_gap_record_and_no_capability_route"}
+
+
+def _missing_backend_closed(repo_root: Path, key: str) -> bool:
+    """Return True only when closure is backed by runtime/parity or explicit fallback metadata."""
+    return bool(_missing_backend_closure_check(repo_root, key).get("closed"))
 
 
 def classify_human_task(defect: Mapping[str, Any]) -> Optional[Dict[str, str]]:
@@ -534,16 +672,39 @@ def classify_human_task(defect: Mapping[str, Any]) -> Optional[Dict[str, str]]:
             "action": action,
             "classification": "requires_real_human_task",
         }
+    if defect.get("routed_fallback") or defect.get("bounded_fallback_available"):
+        return None
     haystack = " ".join(
         str(defect.get(field) or "").lower()
         for field in ("kind", "reason", "key", "detail", "target")
     )
+    external_tools = ("coqc", "coq", "isabelle", "lean", "rocq")
+    if any(tool in haystack for tool in external_tools) and any(
+        marker in haystack
+        for marker in (
+            "outside runner",
+            "ci_heavy_download",
+            "manual_provision",
+            "provisioning_request",
+            "external_prover_provision",
+        )
+    ):
+        return {
+            "kind": "external_prover_provisioning",
+            "action": HUMAN_TASK_ACTIONS["external_prover_provisioning"],
+            "classification": "requires_real_human_task",
+        }
     for marker, mapped in _HUMAN_KEYWORDS:
         if marker in haystack:
             # Secret/drift defects stay autonomous unless explicitly external.
             if marker == "secret" and "provision" not in haystack and "external" not in haystack:
                 continue
             if marker == "policy" and "policy_decision" not in haystack:
+                continue
+            if marker == "quota" and not any(
+                qualifier in haystack
+                for qualifier in ("billing", "lockout", "exceeded", "provider", "account", "rate limit", "429")
+            ):
                 continue
             return {
                 "kind": mapped,
@@ -686,6 +847,58 @@ class DefectRouter:
             return
         checks.append(regression_check_for(defect, fingerprint))
 
+    def _circuit_breaker_tripped(self, fingerprint: str) -> bool:
+        try:
+            from scripts import surgical_solver_upgrade as ssu
+
+            state = ssu.rollback_circuit_breaker(
+                self.repo_root,
+                fingerprint=fingerprint,
+                max_attempts=CIRCUIT_BREAKER_MAX_ATTEMPTS,
+            )
+            return bool(state.get("tripped"))
+        except Exception:
+            return False
+
+    def _quarantine_rollback(
+        self,
+        state: Dict[str, Any],
+        record: Mapping[str, Any],
+        fingerprint: str,
+        now: str,
+        quarantined: List[Dict[str, Any]],
+        stats: Mapping[str, Any],
+    ) -> Dict[str, Any]:
+        rollback_reason = str(record.get("rollback_reason") or "rollback_circuit_breaker")
+        if isinstance(record, dict):
+            record["status"] = "quarantined"
+            record["quarantine_reason"] = "rollback_circuit_breaker_tripped"
+            record["last_seen"] = now
+        entry = {
+            "fingerprint": fingerprint,
+            "kind": record.get("kind"),
+            "target": record.get("target"),
+            "detail": record.get("detail"),
+            "reason": "rollback_circuit_breaker_tripped",
+            "quarantine_reason": "rollback_circuit_breaker_tripped",
+            "rollback_reason": rollback_reason,
+            "attempts": int(
+                record.get("rollback_attempts", CIRCUIT_BREAKER_MAX_ATTEMPTS)
+                or CIRCUIT_BREAKER_MAX_ATTEMPTS
+            ),
+            "quarantined_at": now,
+        }
+        state["quarantine"].append(entry)
+        quarantined.append(entry)
+        if isinstance(stats, dict):
+            stats["quarantined"] = int(stats.get("quarantined", 0)) + 1
+        state["open"] = [
+            item
+            for item in state.get("open") or []
+            if not (isinstance(item, Mapping) and item.get("fingerprint") == fingerprint)
+        ]
+        return entry
+
     def _apply_surgical(
         self,
         state: Dict[str, Any],
@@ -780,12 +993,42 @@ class DefectRouter:
                 continue
 
             existing = seen.get(fingerprint)
-            if isinstance(existing, Mapping) and existing.get("status") in (
+            retry_record: Optional[Dict[str, Any]] = None
+            if isinstance(existing, Mapping) and existing.get("status") == "rolled_back":
+                attempts = int(existing.get("rollback_attempts", 1) or 1)
+                if self._circuit_breaker_tripped(fingerprint) or attempts >= CIRCUIT_BREAKER_MAX_ATTEMPTS:
+                    self._quarantine_rollback(state, existing, fingerprint, now, quarantined, stats)
+                    continue
+                if apply_surgical:
+                    retry_record = dict(existing)
+                    retry_record["count"] = int(existing.get("count", 1) or 1) + 1
+                    retry_record["last_seen"] = now
+                    state["open"] = [
+                        item
+                        for item in state.get("open") or []
+                        if not (
+                            isinstance(item, Mapping)
+                            and item.get("fingerprint") == fingerprint
+                        )
+                    ]
+                else:
+                    existing["count"] = int(existing.get("count", 1) or 1) + 1
+                    existing["last_seen"] = now
+                    stats["deduplicated"] = int(stats.get("deduplicated", 0)) + 1
+                    duplicated.append(
+                        {
+                            "fingerprint": fingerprint,
+                            "kind": kind,
+                            "count": existing["count"],
+                            "reason": "duplicate_suppressed",
+                        }
+                    )
+                    continue
+            elif isinstance(existing, Mapping) and existing.get("status") in (
                 "open",
                 "routed",
                 "quarantined",
                 "requires_real_human_task",
-                "rolled_back",
             ):
                 existing["count"] = int(existing.get("count", 1) or 1) + 1
                 existing["last_seen"] = now
@@ -800,22 +1043,27 @@ class DefectRouter:
                 )
                 continue
 
-            record: Dict[str, Any] = {
-                "fingerprint": fingerprint,
-                "kind": kind,
-                "target": target,
-                "key": key,
-                "detail": detail[:300],
-                "severity": str(raw.get("severity") or "defect"),
-                "count": 1,
-                "first_seen": now,
-                "last_seen": now,
-                "status": "open",
-            }
-            captured.append(record)
+            if retry_record is not None:
+                record = retry_record
+            else:
+                record = {
+                    "fingerprint": fingerprint,
+                    "kind": kind,
+                    "target": target,
+                    "key": key,
+                    "detail": detail[:300],
+                    "severity": str(raw.get("severity") or "defect"),
+                    "count": 1,
+                    "first_seen": now,
+                    "last_seen": now,
+                    "status": "open",
+                }
+                captured.append(record)
 
             # Anti over-scrub: quarantine genuine warnings/caveats, keep them intact.
-            if kind in PRESERVE_KINDS or raw.get("preserve") or raw.get("caveat") or raw.get("severity") == "warning":
+            if retry_record is None and (
+                kind in PRESERVE_KINDS or raw.get("preserve") or raw.get("caveat") or raw.get("severity") == "warning"
+            ):
                 record["status"] = "quarantined"
                 record["preserved_text"] = str(raw.get("preserve_text") or detail)[:500]
                 record["quarantine_reason"] = "genuine_caveat_or_warning_preserved"
@@ -834,7 +1082,7 @@ class DefectRouter:
                 stats["quarantined"] = int(stats.get("quarantined", 0)) + 1
                 continue
 
-            human_info = classify_human_task(raw)
+            human_info = classify_human_task(raw) if retry_record is None else None
             if human_info is not None:
                 record["status"] = "requires_real_human_task"
                 record["human_task"] = human_info
@@ -872,13 +1120,26 @@ class DefectRouter:
                 "trigger": trigger,
                 "queued": True,
             }
+            circuit_tripped = False
             if apply_surgical:
                 surgical = self._apply_surgical(state, raw, trigger, fingerprint, dry_run=dry_run)
                 route_result["surgical"] = surgical
                 route_result["queued"] = False
                 if surgical.get("rolled_back"):
-                    record["status"] = "rolled_back"
-                    record["rollback_reason"] = surgical.get("rollback_reason") or surgical.get("reason")
+                    rollback_reason = surgical.get("rollback_reason") or surgical.get("reason")
+                    attempts = int(record.get("rollback_attempts", 0) or 0) + 1
+                    record["rollback_attempts"] = attempts
+                    record["rollback_reason"] = rollback_reason
+                    if (
+                        attempts >= CIRCUIT_BREAKER_MAX_ATTEMPTS
+                        or self._circuit_breaker_tripped(fingerprint)
+                    ):
+                        circuit_tripped = True
+                        self._quarantine_rollback(
+                            state, record, fingerprint, now, quarantined, stats
+                        )
+                    else:
+                        record["status"] = "rolled_back"
                 elif surgical.get("ok") or surgical.get("applied"):
                     record["status"] = "routed"
                 else:
@@ -887,7 +1148,8 @@ class DefectRouter:
             else:
                 record["status"] = "routed"
             seen[fingerprint] = record
-            state["open"].append(record)
+            if not circuit_tripped:
+                state["open"].append(record)
             state["routes"].append(
                 {
                     "fingerprint": fingerprint,
@@ -895,6 +1157,7 @@ class DefectRouter:
                     "target": target,
                     "status": record["status"],
                     "rollback_reason": record.get("rollback_reason"),
+                    "attempts": record.get("rollback_attempts"),
                     "routed_at": now,
                 }
             )
@@ -942,6 +1205,7 @@ class DefectRouter:
             )
         now = _utc_now()
         closed: List[Dict[str, Any]] = []
+        blocked: List[Dict[str, Any]] = []
         remain: List[Any] = []
         for item in state.get("open") or []:
             if not isinstance(item, Mapping):
@@ -951,18 +1215,32 @@ class DefectRouter:
                 str(item.get("kind")) == "missing_backend"
                 and str(item.get("status")) != "resolved"
                 and fingerprint not in detected_fps
-                and _missing_backend_closed(root, str(item.get("key") or ""))
             ):
+                key = str(item.get("key") or "")
+                check = _missing_backend_closure_check(root, key)
+                if not check.get("closed"):
+                    remain.append(item)
+                    blocked.append(
+                        {
+                            "fingerprint": fingerprint,
+                            "key": item.get("key"),
+                            "blocked_reason": check.get("reason"),
+                        }
+                    )
+                    continue
+                evidence = str(check.get("evidence") or "verified")
                 entry = state["fingerprints"].get(fingerprint)
                 if isinstance(entry, dict):
                     entry["status"] = "resolved"
                     entry["resolved_at"] = now
+                    entry["closure_evidence"] = evidence
                 else:
                     state["fingerprints"][fingerprint] = {
                         "fingerprint": fingerprint,
                         "kind": "missing_backend",
                         "status": "resolved",
                         "resolved_at": now,
+                        "closure_evidence": evidence,
                     }
                 state["resolved"].append(
                     {
@@ -971,6 +1249,7 @@ class DefectRouter:
                         "key": item.get("key"),
                         "resolved_at": now,
                         "resolved_reason": "routed_via_declared_capability_or_fallback",
+                        "closure_evidence": evidence,
                     }
                 )
                 closed.append(
@@ -978,16 +1257,19 @@ class DefectRouter:
                         "fingerprint": fingerprint,
                         "key": item.get("key"),
                         "resolved_reason": "routed_via_declared_capability_or_fallback",
+                        "closure_evidence": evidence,
                     }
                 )
                 continue
             remain.append(item)
         state["open"] = remain
-        if closed:
+        if closed or blocked:
             self._save_state(state)
         return {
             "closed_count": len(closed),
             "closed": closed,
+            "blocked_closures": blocked,
+            "blocked_count": len(blocked),
             "open_count": len(state.get("open") or []),
         }
 
@@ -1081,8 +1363,167 @@ def observe_report_output(
         return {"ok": False, "reason": f"router_error:{type(exc).__name__}"}
 
 
+LIVE_QUARANTINE_SAMPLE_TEXT = "\n".join(
+    [
+        "All gates passed",
+        "Warning caveat: bounded fallback not proven for coqc; physical_validation_required true",
+        "Unit warning: unit_check constraint mismatch on length|unit_check",
+        "Anomaly: spec_drift detected in solver_factory translation mismatch",
+        "Constraint caveat: dropped_constraint risk; unverified anomaly",
+    ]
+)
+LIVE_TELEMETRY_SAMPLE: List[Dict[str, Any]] = [
+    {
+        "record_type": "engineer_cycle",
+        "cycle": 1,
+        "spec_drift": "solver_factory drift detected",
+        "unit_mismatch": "length vs time",
+        "constraint_warning": "constraint dropped from translation",
+    },
+    {
+        "record_type": "engineer_cycle",
+        "cycle": 2,
+        "translation_semantic_mismatch": "meaning changed in translation",
+        "constraint_retention_ok": False,
+        "dropped_constraints": ["x>0"],
+    },
+]
+_LIVE_ANOMALY_KINDS = frozenset(
+    {
+        "spec_drift",
+        "translation_semantic_mismatch",
+        "unit_mismatch",
+        "dropped_constraint",
+        "buried_caveat",
+        "caveat",
+        "warning",
+        "constraint_warning",
+    }
+)
+
+
+def audit_live_quarantine(
+    stream_text: Optional[str] = None,
+    *,
+    telemetry_records: Optional[Sequence[Mapping[str, Any]]] = None,
+    repo_root: Optional[Path | str] = None,
+) -> Dict[str, Any]:
+    """Assert quarantine parity against live/captured telemetry and report streams."""
+    text = stream_text if stream_text is not None else LIVE_QUARANTINE_SAMPLE_TEXT
+    records: List[Mapping[str, Any]] = [
+        dict(item)
+        for item in (
+            telemetry_records
+            if telemetry_records is not None
+            else LIVE_TELEMETRY_SAMPLE
+        )
+        if isinstance(item, Mapping)
+    ]
+    real_records_checked = 0
+    if repo_root is not None:
+        real_rows = _recent_cycle_records(Path(repo_root), limit=120)
+        real_records_checked = len(real_rows)
+        records.extend(real_rows)
+    lint = report_linter.lint_report(text)
+    report_defects = detect_report_defects(text, source="live_stream")
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_root = Path(tmp)
+        telemetry_defects = detect_state_defects(tmp_root, telemetry_records=records)
+        router = DefectRouter(tmp_root)
+        observed = router.observe(report_defects + telemetry_defects)
+        state = router.load_state()
+        violations = report_linter.quarantine_parity_violations(
+            text,
+            lint_result=lint,
+            router_quarantine=state.get("quarantine") or [],
+            router_open=state.get("open") or [],
+        )
+        state_items = list(state.get("quarantine") or []) + list(state.get("open") or [])
+        state_fps = {str(item.get("fingerprint")) for item in state_items if isinstance(item, Mapping)}
+        state_blob = json.dumps(state_items, sort_keys=True, default=str).lower()
+        generic = {"warning", "caveat", "backend", "missing", "bounded", "anomaly"}
+        dropped_anomalies: List[Dict[str, Any]] = []
+        for defect in report_defects + telemetry_defects:
+            kind = str(defect.get("kind") or "")
+            if kind not in _LIVE_ANOMALY_KINDS and not defect.get("preserve"):
+                continue
+            target = str(defect.get("target") or DEFAULT_TARGETS.get(kind, "insider_defect_router"))
+            key = str(defect.get("key") or "")
+            detail = str(defect.get("detail") or defect.get("reason") or "")
+            fingerprint = str(
+                defect.get("fingerprint") or canonical_fingerprint(kind, target, key, detail)
+            )
+            tokens = [
+                token
+                for token in re.findall(r"[a-z_]{4,}", (detail + " " + kind).lower())
+                if token not in generic and len(token) >= 5
+            ]
+            in_state = fingerprint in state_fps or any(token in state_blob for token in tokens)
+            if not in_state:
+                dropped_anomalies.append(
+                    {
+                        "kind": kind,
+                        "key": key,
+                        "detail": detail,
+                        "reason": "anomaly_absent_from_quarantine_and_open",
+                    }
+                )
+    report_misclassified = [
+        d for d in report_defects + telemetry_defects if str(d.get("kind")) == "missing_backend"
+    ]
+    routed_missing = [
+        item
+        for item in observed.get("routed") or []
+        if str(item.get("kind")) == "missing_backend"
+    ]
+    protected_lines = [
+        line for line in str(text).splitlines() if report_linter.contains_protected(line)
+    ]
+    lint_quarantined_lines = {
+        str(item.get("line") or "")
+        for item in lint.get("quarantined") or []
+        if isinstance(item, Mapping)
+    }
+    preserved_in_cleaned_text = all(
+        (line in lint["cleaned_text"] or line in lint_quarantined_lines)
+        for line in protected_lines
+    )
+    live_ok = bool(
+        not violations
+        and not dropped_anomalies
+        and not report_misclassified
+        and not routed_missing
+        and preserved_in_cleaned_text
+    )
+    return {
+        "ok": live_ok,
+        "stream_sample": text,
+        "records_checked": len(records),
+        "real_records_checked": real_records_checked,
+        "lint_quarantined_count": int(lint["quarantined_count"]),
+        "lint_kept_count": int(lint["kept_count"]),
+        "lint_dropped_caveats": violations,
+        "dropped_caveats": violations + dropped_anomalies,
+        "dropped_count": len(violations) + len(dropped_anomalies),
+        "protected_lines": len(protected_lines),
+        "preserved_in_cleaned_text": preserved_in_cleaned_text,
+        "report_defects": len(report_defects),
+        "telemetry_defects": len(telemetry_defects),
+        "report_misclassified_missing_backend": len(report_misclassified),
+        "router_quarantined_count": int(observed["quarantined_count"]),
+        "router_open_count": int(router.summary()["open_count"]),
+        "router_routed_missing_backend": len(routed_missing),
+        "router_quarantine_entries": observed.get("quarantined") or [],
+        "router_open_entries": state.get("open") or [],
+    }
+
+
 def audit_quarantine(
     sample_text: Optional[str] = None,
+    *,
+    repo_root: Optional[Path | str] = None,
 ) -> Dict[str, Any]:
     """Deterministically verify caveats/anomalies quarantine and never become missing_backend."""
     text = sample_text if sample_text is not None else "\n".join(
@@ -1116,14 +1557,20 @@ def audit_quarantine(
         for item in observed.get("routed") or []
         if str(item.get("kind")) == "missing_backend"
     ]
-    ok = bool(
+    live = audit_live_quarantine(repo_root=repo_root)
+    fixture_ok = bool(
         lint["quarantined_count"] > 0
         and observed["quarantined_count"] > 0
         and not report_misclassified
         and not routed_missing
     )
+    ok = bool(fixture_ok and live["ok"])
     return {
         "ok": ok,
+        "fixture_ok": fixture_ok,
+        "live_ok": bool(live["ok"]),
+        "live_dropped_count": int(live["dropped_count"]),
+        "live_stream": live,
         "sample": text,
         "lint_quarantined_count": int(lint["quarantined_count"]),
         "lint_kept_count": int(lint["kept_count"]),
@@ -1161,7 +1608,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         report_text = None
         if args.report_file:
             report_text = Path(args.report_file).read_text(encoding="utf-8")
-        audit = audit_quarantine(report_text)
+        audit = audit_quarantine(report_text, repo_root=root)
         print(json.dumps(audit, indent=2, sort_keys=True, default=str))
         return 0 if audit["ok"] else 1
     report_text = None

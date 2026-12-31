@@ -71,6 +71,14 @@ REQUIRED_SYMBOLS: Dict[str, Tuple[str, ...]] = {
     "insider_defect_router": ("canonical_fingerprint", "DefectRouter", "run_cycle", "observe_report_output"),
     "report_linter": ("lint_report", "filter_open_items", "assert_no_false_closure"),
 }
+CIRCUIT_BREAKER_MAX_ATTEMPTS = 3
+ROLLBACK_REASONS = frozenset(
+    {
+        "schema_rejected",
+        "shadow_veto",
+        "post_apply_regression_rolled_back",
+    }
+)
 ALLOWED_REQUEST_BACKENDS = frozenset(
     {
         "stdlib_exact",
@@ -246,11 +254,59 @@ def _record_history(repo_root: Path, entry: Mapping[str, Any]) -> Dict[str, Any]
         if not isinstance(payload.get(key), list):
             payload[key] = []
     history = list(payload.get("history") or [])
-    history.append(dict(entry))
+    record = dict(entry)
+    if not record.get("defect_fingerprint"):
+        trigger = record.get("trigger") if isinstance(record.get("trigger"), Mapping) else {}
+        record["defect_fingerprint"] = trigger.get("defect_fingerprint")
+    history.append(record)
     payload["history"] = history[-100:]
     payload["updated_at"] = _utc_now()
     atomic_write_json(path, payload, indent=2, sort_keys=True)
     return payload
+
+
+def rollback_circuit_breaker(
+    repo_root: Optional[Path | str] = None,
+    *,
+    fingerprint: Optional[str] = None,
+    target: Optional[str] = None,
+    max_attempts: int = CIRCUIT_BREAKER_MAX_ATTEMPTS,
+) -> Dict[str, Any]:
+    """Count consecutive rollbacks for a fingerprint/target and report trip state."""
+    root = Path(repo_root) if repo_root is not None else ROOT
+    limit = max(1, int(max_attempts))
+    payload = _load_json(root / STATE_RELATIVE)
+    history = list(payload.get("history") or [])
+    consecutive = 0
+    last_reason: Optional[str] = None
+    for entry in reversed(history):
+        if not isinstance(entry, Mapping):
+            continue
+        entry_fp = entry.get("defect_fingerprint")
+        if not entry_fp:
+            trigger = entry.get("trigger") if isinstance(entry.get("trigger"), Mapping) else {}
+            entry_fp = trigger.get("defect_fingerprint")
+        if fingerprint is not None and str(entry_fp or "") != str(fingerprint):
+            continue
+        if target is not None and str(entry.get("target") or "") != str(target):
+            continue
+        reason = str(entry.get("rollback_reason") or "")
+        if reason not in ROLLBACK_REASONS:
+            if entry_fp or target is not None:
+                break
+            continue
+        consecutive += 1
+        last_reason = reason
+        if consecutive >= limit:
+            break
+    return {
+        "tripped": consecutive >= limit,
+        "consecutive_rollbacks": consecutive,
+        "max_attempts": limit,
+        "last_rollback_reason": last_reason,
+        "fingerprint": fingerprint,
+        "target": target,
+    }
 
 
 def _record_rejected_request(repo_root: Path, request: Mapping[str, Any]) -> Dict[str, Any]:

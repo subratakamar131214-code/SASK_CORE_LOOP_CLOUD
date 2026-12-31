@@ -282,6 +282,7 @@ class Backend:
             "maturity_tier": self.maturity_tier,
             "outcome": list(self.outcome),
             "env_flag": self.env_flag,
+            "probe": dict(self.probe),
             "flag_value": (
                 str(os.environ.get(self.env_flag, "0")).strip().lower()
                 if self.env_flag
@@ -724,6 +725,53 @@ def get_backend(name: str) -> Optional[Dict[str, Any]]:
         if str(entry.get("name", "")).strip().lower() == target:
             return entry
     return None
+
+
+RUNTIME_MODULE_PROBES: Dict[str, str] = {
+    "z3-solver": "z3",
+    "python-sat": "pysat",
+    "ortools": "ortools",
+    "sympy": "sympy",
+    "pint": "pint",
+}
+RUNTIME_BINARY_PROBES: Dict[str, Tuple[str, ...]] = {
+    "lean4": ("lean",),
+    "coq": ("coqc", "rocq"),
+    "isabelle": ("isabelle",),
+    "ngspice": ("ngspice",),
+    "iverilog": ("iverilog",),
+    "verilator": ("verilator",),
+}
+
+
+def runtime_probe(name: str, entry: Optional[Mapping[str, Any]] = None) -> bool:
+    """Independently probe whether a backend/capability exists in this runtime."""
+    target = resolve_backend_alias(name)
+    if target in ("stdlib_exact", "egraph_engine"):
+        return True
+    if target in RUNTIME_MODULE_PROBES:
+        return _has_module(RUNTIME_MODULE_PROBES[target])
+    if target in RUNTIME_BINARY_PROBES:
+        return _has_binary(*RUNTIME_BINARY_PROBES[target])
+    payload = dict(entry) if isinstance(entry, Mapping) else (get_backend(target) or {})
+    probe = payload.get("probe") if isinstance(payload, Mapping) else None
+    if not isinstance(probe, Mapping):
+        return False
+    kind = str(probe.get("kind") or "")
+    value = probe.get("value")
+    if kind == "always":
+        return True
+    if kind == "module":
+        return _has_module(str(value or ""))
+    if kind == "binary":
+        names = [value] if isinstance(value, str) else list(value or [])
+        return _has_binary(*[str(item) for item in names])
+    if kind == "module_or_binary":
+        names = [value] if isinstance(value, str) else list(value or [])
+        return any(_has_module(str(item)) for item in names) or _has_binary(
+            *[str(item) for item in names]
+        )
+    return False
 
 
 def available_backends(*, gate_eligible_only: bool = False) -> List[str]:

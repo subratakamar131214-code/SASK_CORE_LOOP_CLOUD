@@ -317,7 +317,7 @@ def detect_gaps(
             gap["capability_wired"] = True
             gap["capability_backend"] = capability.get("backend")
             gap["fallback_route"] = capability.get("fallback_route")
-            if capability.get("unprovisioned_heavy_slot"):
+            if capability.get("unprovisioned_heavy_slot") and _heavy_fallback_metadata_valid(capability):
                 gap["unprovisioned_heavy_slot"] = True
                 gap["external_prover_provisioned"] = False
                 gap["route_status"] = "routed_fallback"
@@ -584,6 +584,36 @@ def synthesize_for_gap(
     }
 
 
+def _runtime_verified_backend(name: str, entry: Optional[Mapping[str, Any]] = None) -> bool:
+    """Verify a backend is actually present in the runtime, not just flagged."""
+    if isinstance(entry, Mapping) and not entry.get("available"):
+        return False
+    try:
+        return bool(solver_registry.runtime_probe(name, entry if isinstance(entry, Mapping) else None))
+    except Exception:
+        return False
+
+
+def _gap_resolution_verified(gap: Mapping[str, Any], entry: Optional[Mapping[str, Any]] = None) -> bool:
+    """Accept closure only with runtime evidence or a passing parity/counterexample check."""
+    if gap.get("parity_check_passed") is True or gap.get("counterexample_check_passed") is True:
+        return True
+    if gap.get("runtime_verified") is True and gap.get("verified_at"):
+        return True
+    backend = str(gap.get("backend") or "")
+    return bool(backend and _runtime_verified_backend(backend, entry))
+
+
+def _heavy_fallback_metadata_valid(capability: Mapping[str, Any]) -> bool:
+    """Heavy routed fallbacks must carry explicit unprovisioned metadata."""
+    return bool(
+        capability.get("unprovisioned_heavy_slot") is True
+        and capability.get("external_prover_provisioned") is False
+        and capability.get("fallback_route")
+        and capability.get("boundary_status")
+    )
+
+
 def reconcile_gaps(
     repo_root: Optional[Path | str] = None,
     *,
@@ -610,6 +640,7 @@ def reconcile_gaps(
     resolved: List[str] = []
     pending = 0
     routed_fallback: List[str] = []
+    blocked_closures: List[Dict[str, Any]] = []
     for gap in payload.get("gaps") or []:
         if not isinstance(gap, dict):
             continue
@@ -624,7 +655,7 @@ def reconcile_gaps(
             gap["capability_wired"] = True
             gap["capability_backend"] = capability.get("backend")
             gap["fallback_route"] = capability.get("fallback_route")
-            if capability.get("unprovisioned_heavy_slot"):
+            if capability.get("unprovisioned_heavy_slot") and _heavy_fallback_metadata_valid(capability):
                 gap["unprovisioned_heavy_slot"] = True
                 gap["external_prover_provisioned"] = False
                 gap["boundary_status"] = "missing_backend"
@@ -641,9 +672,18 @@ def reconcile_gaps(
                     gap["routed_at"] = now
                 if key not in routed_fallback:
                     routed_fallback.append(key)
+            elif capability.get("unprovisioned_heavy_slot"):
+                blocked_closures.append(
+                    {
+                        "key": key,
+                        "reason": "heavy_fallback_metadata_incomplete",
+                    }
+                )
         optional = reason.startswith("optional_package_missing:")
         optional_pkg = reason.split(":", 1)[1] if optional else ""
-        if optional and entry is not None and entry.get("available"):
+        entry_claims_available = bool(entry is not None and entry.get("available"))
+        entry_verified = bool(entry_claims_available and _runtime_verified_backend(backend, entry))
+        if optional and entry_verified:
             if not gap.get("resolved"):
                 gap["resolved"] = True
                 gap["resolved_at"] = now
@@ -652,11 +692,26 @@ def reconcile_gaps(
                     if optional_pkg in DEFERRED_PACKAGES
                     else "optional_package_available"
                 )
+                gap["runtime_verified"] = True
+                gap["verified_at"] = now
+                gap["verified_by"] = "runtime_probe"
                 changed += 1
             gap["deferred"] = False
             gap["route_status"] = "closed_backend_available"
+            gap.pop("closure_blocked_reason", None)
             if key not in resolved:
                 resolved.append(key)
+        elif optional and entry_claims_available and not entry_verified:
+            gap["closure_blocked_reason"] = "backend_availability_not_verified"
+            gap["closure_blocked_at"] = now
+            blocked_closures.append(
+                {
+                    "key": key,
+                    "reason": "backend_availability_not_verified",
+                }
+            )
+            if gap.get("deferred") and not gap.get("resolved"):
+                pending += 1
         elif optional and gap.get("deferred") and not gap.get("resolved"):
             pending += 1
     installs = dict(payload.get("demand_triggered_installs") or {})
@@ -701,6 +756,7 @@ def reconcile_gaps(
         "changed": changed,
         "resolved_gaps": resolved,
         "routed_fallback_gaps": routed_fallback,
+        "blocked_closures": blocked_closures,
         "pending_deferred_gaps": pending,
         "resolved": resolved_flag,
         "demand_triggered_installs": installs,

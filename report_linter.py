@@ -242,6 +242,62 @@ def filter_open_items(items: Sequence[Any]) -> Dict[str, Any]:
     }
 
 
+def quarantine_parity_violations(
+    text: str,
+    *,
+    lint_result: Optional[Mapping[str, Any]] = None,
+    router_quarantine: Optional[Sequence[Any]] = None,
+    router_open: Optional[Sequence[Any]] = None,
+) -> List[Dict[str, Any]]:
+    """Flag protected caveats/anomalies dropped from output AND quarantine/open."""
+    lint = dict(lint_result) if isinstance(lint_result, Mapping) else lint_report(text)
+    cleaned = str(lint.get("cleaned_text") or "")
+    lint_quarantined = lint.get("quarantined") or []
+    quarantined_lines = {
+        str(item.get("line") or "")
+        for item in lint_quarantined
+        if isinstance(item, Mapping)
+    }
+    router_blob = json.dumps(
+        {
+            "quarantine": list(router_quarantine or []),
+            "open": list(router_open or []),
+        },
+        sort_keys=True,
+        default=str,
+    ).lower()
+    generic = {
+        "warning",
+        "caveat",
+        "backend",
+        "missing",
+        "unverified",
+        "bounded",
+        "anomaly",
+        "preserved",
+    }
+    violations: List[Dict[str, Any]] = []
+    for line in str(text or "").splitlines():
+        if not contains_protected(line):
+            continue
+        in_output = line in cleaned
+        in_lint_quarantine = line in quarantined_lines
+        tokens = [
+            token
+            for token in re.findall(r"[a-z_]{4,}", line.lower())
+            if token not in generic and len(token) >= 5
+        ]
+        in_router = bool(router_blob.strip() and any(token in router_blob for token in tokens))
+        if not in_output and not in_lint_quarantine and not in_router:
+            violations.append(
+                {
+                    "line": line,
+                    "reason": "caveat_dropped_from_output_quarantine_and_open",
+                }
+            )
+    return violations
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="SASK report linter and anti-scrub guard")
     parser.add_argument("--file", default=None, help="Report file to lint (default: stdin)")

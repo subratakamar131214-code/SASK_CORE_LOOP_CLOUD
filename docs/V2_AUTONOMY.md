@@ -419,8 +419,21 @@ defects each bounded cycle with no external LLM calls.
   routed fallback gaps, and `DefectRouter.reconcile_closed` clears stale open
   `missing_backend` defects once the gap is resolved or routed.
 - **Quarantine audit:** `insider_defect_router.py --audit-quarantine` runs a
-  deterministic fixture proving caveats/anomalies are quarantined and preserved
-  by both tools, never converted into `missing_backend` routing entries.
+  deterministic fixture plus a live/captured stream check proving caveats,
+  warnings, and `spec_drift`/`translation_semantic_mismatch` anomalies are
+  quarantined or kept in open defects and preserved by both tools, never
+  silently dropped or converted into `missing_backend` routing entries.
+- **Anti-masking reconciliation guard:** `solver_factory.reconcile_gaps` and
+  `DefectRouter.reconcile_closed` only close a gap when the backend is verified
+  in the runtime or a parity/counterexample check passed. Heavy routed fallbacks
+  must carry explicit `unprovisioned_heavy_slot`, `external_prover_provisioned`,
+  `boundary_status`, and `fallback_route` metadata; stale or ambiguous entries
+  stay open and are reported under `blocked_closures`.
+- **Rollback circuit breaker:** `scripts/surgical_solver_upgrade.py` records a
+  per-fingerprint consecutive rollback count (`schema_rejected`, `shadow_veto`,
+  `post_apply_regression_rolled_back`). After 3 consecutive failures the router
+  quarantines the fingerprint with its `rollback_reason` instead of retrying or
+  clearing it silently.
 - **Organic signal accuracy:** `data_harvester.py` classifies non-solver
   runtime telemetry (`fence_cache_hit`, `fence_audit`, `recovery_gap`, ...) as
   origin `telemetry`, so it never counts as organic abstention. Per-origin

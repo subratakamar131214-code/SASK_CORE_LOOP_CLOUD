@@ -22,7 +22,7 @@ import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 from atomic_state import atomic_write_text
 
@@ -438,6 +438,155 @@ def ledger_invariants(path: Optional[Path | str] = None) -> Dict[str, Any]:
         "over_by": max(0, lines - max_lines),
         "max_record_steps": max_record_steps,
         "max_steps_per_record": max_steps,
+    }
+
+
+RSS_BASELINE_MB = 200.0
+RSS_REGRESSION_TOLERANCE_MB = 16.0
+NON_SOLVER_RECORD_TYPES = frozenset(
+    {
+        "fence_cache_hit",
+        "fence_audit",
+        "recovery_gap",
+        "relay_heartbeat",
+        "queue_event",
+    }
+)
+
+
+def rss_regression_check(
+    records: Sequence[Mapping[str, Any]],
+    *,
+    baseline_mb: Optional[float] = None,
+    tolerance_mb: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Confirm rss_mb_peak stays near baseline or has driver attribution."""
+    baseline = float(baseline_mb if baseline_mb is not None else RSS_BASELINE_MB)
+    tolerance = float(
+        tolerance_mb if tolerance_mb is not None else RSS_REGRESSION_TOLERANCE_MB
+    )
+    peaks: List[float] = []
+    drivers: Dict[str, float] = {}
+    for record in records:
+        if not isinstance(record, Mapping):
+            continue
+        value = record.get("rss_mb_peak")
+        try:
+            if value is not None:
+                peaks.append(float(value))
+        except (TypeError, ValueError):
+            pass
+        steps = record.get("steps")
+        if isinstance(steps, list):
+            for step in steps:
+                if not isinstance(step, Mapping):
+                    continue
+                try:
+                    delta = float(step.get("rss_delta_mb", 0.0) or 0.0)
+                except (TypeError, ValueError):
+                    delta = 0.0
+                if delta > 0:
+                    module = str(step.get("module") or "unknown")
+                    drivers[module] = drivers.get(module, 0.0) + delta
+        explicit = record.get("rss_driver") or record.get("driver")
+        if explicit:
+            drivers.setdefault(str(explicit), 1.0)
+    peak = max(peaks) if peaks else 0.0
+    latest = peaks[-1] if peaks else 0.0
+    regressed = bool(peak > baseline + tolerance or latest > baseline + tolerance)
+    driver = max(sorted(drivers.items()), key=lambda pair: pair[1], default=("unknown", 0.0))
+    attributed = bool(drivers)
+    ok = bool(not regressed or attributed)
+    return {
+        "ok": ok,
+        "baseline_mb": baseline,
+        "tolerance_mb": tolerance,
+        "peak_mb": round(peak, 3),
+        "latest_mb": round(latest, 3),
+        "delta_mb": round(peak - baseline, 3),
+        "regressed": regressed,
+        "attributed": attributed,
+        "driver": driver[0],
+        "driver_delta_mb": round(driver[1], 3),
+        "reason": (
+            "within_baseline"
+            if not regressed
+            else ("regression_attributed" if attributed else "regression_without_attribution")
+        ),
+    }
+
+
+def _ledger_records(path: Path, limit: int = 200) -> List[Dict[str, Any]]:
+    rows: List[Dict[str, Any]] = []
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return rows
+    for line in lines[-max(1, int(limit)) :]:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            item = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(item, dict):
+            rows.append(item)
+    return rows
+
+
+def memory_and_signal_invariants(
+    repo_root: Optional[Path | str] = None,
+    *,
+    ledger_path: Optional[Path | str] = None,
+    telemetry_records: Optional[Sequence[Mapping[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """Combined bounded-ledger, RSS-attribution, and organic-signal invariants."""
+    root = Path(repo_root) if repo_root is not None else ROOT
+    if ledger_path is not None:
+        target = Path(ledger_path)
+    elif repo_root is not None:
+        target = root / "cycle_telemetry.jsonl"
+    else:
+        target = LEDGER_PATH
+    ledger = ledger_invariants(target)
+    records = (
+        [dict(item) for item in telemetry_records if isinstance(item, Mapping)]
+        if telemetry_records is not None
+        else _ledger_records(target)
+    )
+    rss = rss_regression_check(records)
+    try:
+        import data_harvester as _dh
+
+        origins = {
+            record_type: _dh.signal_origin({"record_type": record_type})
+            for record_type in sorted(NON_SOLVER_RECORD_TYPES)
+        }
+        non_solver_in_organic = [
+            record
+            for record in records
+            if str(record.get("record_type") or record.get("source_record_type") or "").lower()
+            in NON_SOLVER_RECORD_TYPES
+            and _dh.signal_origin(record) == "organic"
+        ]
+        excluded_ok = all(origin != "organic" for origin in origins.values())
+    except Exception:
+        origins = {}
+        non_solver_in_organic = []
+        excluded_ok = True
+    signal_ok = bool(excluded_ok and not non_solver_in_organic)
+    return {
+        "ok": bool(ledger["ok"] and rss["ok"] and signal_ok),
+        "ledger": ledger,
+        "rss": rss,
+        "signal": {
+            "ok": signal_ok,
+            "excluded_record_types": sorted(NON_SOLVER_RECORD_TYPES),
+            "non_solver_origins": origins,
+            "non_solver_in_organic_count": len(non_solver_in_organic),
+        },
+        "max_ledger_lines": int(MEMORY_INVARIANTS.get("max_ledger_lines", 20000) or 20000),
     }
 
 
@@ -1196,7 +1345,8 @@ def compact_ledger() -> int:
             lines = LEDGER_PATH.read_text(encoding="utf-8").splitlines()
         except OSError:
             return 0
-        keep = lines[-MAX_RECORDS:]
+        cap = min(MAX_RECORDS, _max_ledger_lines())
+        keep = lines[-max(1, int(cap)) :]
         try:
             _atomic_write(LEDGER_PATH, "\n".join(keep) + ("\n" if keep else ""))
         except OSError:

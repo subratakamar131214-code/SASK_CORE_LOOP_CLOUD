@@ -329,6 +329,7 @@ def run_shift(
     push_callback = push_fn or push_relay_state
     last_heartbeat = started
     heartbeat_pushes = 0
+    last_compaction: Optional[Dict[str, Any]] = None
 
     def _heartbeat(force: bool = False) -> None:
         nonlocal last_heartbeat, heartbeat_pushes
@@ -411,6 +412,12 @@ def run_shift(
                         lease_seconds=lease_seconds,
                     )
                     rs.save_state(latest, target_state)
+            try:
+                import cycle_telemetry as _ct
+
+                last_compaction = _ct.maybe_compact_ledger(telemetry_file)
+            except Exception:
+                last_compaction = None
             _heartbeat()
             if outcome.get("ok") is False and outcome.get("returncode") == 2:
                 # Engineer lock contention: another local worker holds the lock.
@@ -454,6 +461,21 @@ def run_shift(
         else:  # pragma: no cover - defensive path
             latest = rs.load_state(target_state)
 
+    memory_invariants_summary: Optional[Dict[str, Any]] = None
+    try:
+        import cycle_telemetry as _ct
+
+        invariants = _ct.memory_and_signal_invariants(repo_root, ledger_path=telemetry_file)
+        memory_invariants_summary = {
+            "ok": bool(invariants["ok"]),
+            "ledger_ok": bool(invariants["ledger"]["ok"]),
+            "rss_ok": bool(invariants["rss"]["ok"]),
+            "signal_ok": bool(invariants["signal"]["ok"]),
+            "ledger_lines": int(invariants["ledger"].get("lines", 0) or 0),
+            "rss_reason": invariants["rss"].get("reason"),
+        }
+    except Exception:
+        memory_invariants_summary = None
     summary = {
         "ran": True,
         "acquired": True,
@@ -467,6 +489,8 @@ def run_shift(
         "fence_line_count": latest.get("fence_line_count", 0),
         "heartbeat_pushes": heartbeat_pushes,
         "recovery_gap_seconds": int((gap_info or {}).get("recovery_gap_seconds", 0) or 0),
+        "ledger_compaction": last_compaction,
+        "memory_invariants": memory_invariants_summary,
         "state": rs.redact_structure(latest),
     }
     write_outputs(
