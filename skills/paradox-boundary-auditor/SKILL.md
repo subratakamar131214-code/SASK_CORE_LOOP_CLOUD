@@ -27,10 +27,17 @@ physical measurement limits, resource caps, or out-of-scope conditions.
    sandboxed schema/DSL probe, then honest abstention with minimal witness and
    routing. Never clear a boundary without verified solver/translation evidence;
    `report_linter.boundary_closure_decision` rejects unverified closure.
+8. Track open gaps with `frontier_axes.run_ineffability_self_upgrade`: proposals
+   carry `schema_growth_proposal_id`, `target_module`,
+   `proposed_primitive_or_axis`, and `rollback_pointer`; sandbox checks gate
+   additive upgrades only. Keep `ineffability_horizon_gap > 0` and
+   `ineffability_achieved=false`. Unavoidable paradoxes abstain honestly.
+9. Roll back self-upgrades on regression or after the 3-attempt circuit breaker.
 
 ## Hard invariants
 
-- Never emit `100%_proved`, `kernel_proved`, or `physically_proven_without_testing`.
+- Never emit `100%_proved`, `kernel_proved`, `physically_proven_without_testing`,
+  `achieved_absolute`, `ineffable_solved`, or `ineffable_achieved`.
 - Never claim literal infinite compute or metaphysical closure.
 - Preserve `boundary_status`, `ceiling_reason`, `missing_axioms`, `paradox_class`, and minimal witnesses.
 - Keep protected suites read-only and never delete or rename files.
@@ -38,7 +45,8 @@ physical measurement limits, resource caps, or out-of-scope conditions.
 
 ## Connected modules and output
 
-- `frontier_axes.py`: `PARADOX_CASES`, `stress_test_paradox`.
+- `frontier_axes.py`: `PARADOX_CASES`, `stress_test_paradox`,
+  `run_ineffability_self_upgrade`, `ineffability_frontier_snapshot`.
 - `solver_factory.py`: obligation boundary tags.
 - `report_linter.py`: forbidden-claim checks.
 - `insider_defect_router.py`: defect routing and human-task classification.

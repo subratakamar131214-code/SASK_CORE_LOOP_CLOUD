@@ -3800,8 +3800,14 @@ class TestNonDualIneffabilityAndHorizon(unittest.TestCase):
         self.assertIn("non_dual_equivalence_classes", routed)
         self.assertEqual(routed["unit_signature"], "kg|m")
         snap = solver_registry.snapshot()
-        self.assertEqual(snap["horizon_mode"], "regulative_absolute_asymptotic")
+        self.assertEqual(
+            snap["horizon_mode"], "regulative_absolute_and_ineffability_horizon"
+        )
+        self.assertEqual(snap["regulative_horizon_mode"], "regulative_absolute_asymptotic")
         self.assertGreater(snap["horizon_gap"], 0.0)
+        self.assertGreater(snap["ineffability_horizon_gap"], 0.0)
+        self.assertFalse(snap["ineffability_achieved"])
+        self.assertTrue(snap["ineffability_self_upgrade_enabled"])
         self.assertIn("micro_solver", snap["non_dual_bridge_formalisms"])
         for slot in snap["heavy_solver_slots"]:
             if slot.get("slot") in ("coqc", "lean", "isabelle") and not slot.get("available"):
@@ -4003,8 +4009,16 @@ class TestNonDualIneffabilityAndHorizon(unittest.TestCase):
 
     def test_regulative_horizon_and_non_dual_tension_pairing(self) -> None:
         expansion = fa.run_frontier_expansion(self.root, dry_run=True)
-        self.assertEqual(expansion["horizon_mode"], "regulative_absolute_asymptotic")
+        self.assertEqual(
+            expansion["horizon_mode"], "regulative_absolute_and_ineffability_horizon"
+        )
+        self.assertEqual(
+            expansion["regulative_horizon_mode"], "regulative_absolute_asymptotic"
+        )
         self.assertGreater(expansion["horizon_gap"], 0.0)
+        self.assertGreater(expansion["ineffability_horizon_gap"], 0.0)
+        self.assertFalse(expansion["ineffability_achieved"])
+        self.assertTrue(expansion["ineffability_self_upgrade_enabled"])
         self.assertTrue(expansion["non_closing"])
         self.assertFalse(expansion["absolute_achieved"])
         result = peak_compiler.PeakCompiler(self.root).compile(
@@ -4012,8 +4026,14 @@ class TestNonDualIneffabilityAndHorizon(unittest.TestCase):
             cycle=9,
             seed=13,
         )
-        self.assertEqual(result["horizon_mode"], "regulative_absolute_asymptotic")
+        self.assertEqual(
+            result["horizon_mode"], "regulative_absolute_and_ineffability_horizon"
+        )
         self.assertGreater(result["horizon_gap"], 0.0)
+        self.assertGreater(result["ineffability_horizon_gap"], 0.0)
+        self.assertFalse(result["ineffability_achieved"])
+        self.assertTrue(result["ineffability_self_upgrade_enabled"])
+        self.assertFalse(result["transcendental"]["ineffability_achieved"])
         self.assertTrue(result["non_closing"])
         self.assertFalse(result["absolute_achieved"])
         self.assertFalse(result["transcendental"]["absolute_achieved"])
@@ -4038,11 +4058,309 @@ class TestNonDualIneffabilityAndHorizon(unittest.TestCase):
         for forbidden in peak_compiler.REGULATIVE_FORBIDDEN_TAGS:
             self.assertNotIn(forbidden, json.dumps(result).lower())
         horizon = telos_module.regulative_horizon_snapshot(self.root)
-        self.assertEqual(horizon["horizon_mode"], "regulative_absolute_asymptotic")
+        self.assertEqual(
+            horizon["horizon_mode"], "regulative_absolute_and_ineffability_horizon"
+        )
         self.assertGreater(horizon["horizon_gap"], 0.0)
+        self.assertGreater(horizon["ineffability_horizon_gap"], 0.0)
+        self.assertFalse(horizon["ineffability_achieved"])
+        self.assertTrue(horizon["ineffability_self_upgrade_enabled"])
         self.assertFalse(horizon["absolute_achieved"])
         self.assertTrue(horizon["non_closing"])
         self.assertIn("achieved_absolute", horizon["forbidden_closure_tags"])
+        self.assertIn("ineffable_achieved", horizon["forbidden_closure_tags"])
+
+
+class TestIneffabilityHorizonWitnessEquitability(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        (self.root / "state").mkdir(parents=True, exist_ok=True)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_self_upgrade_sandbox_shift_abstention_and_rollback(self) -> None:
+        upgrade = fa.run_ineffability_self_upgrade(
+            self.root, cycle=1, dry_run=False
+        )
+        self.assertTrue(upgrade["ok"])
+        self.assertEqual(
+            upgrade["horizon_mode"], "regulative_absolute_and_ineffability_horizon"
+        )
+        self.assertEqual(
+            upgrade["regulative_horizon_mode"], "regulative_absolute_asymptotic"
+        )
+        self.assertGreater(upgrade["ineffability_horizon_gap"], 0.0)
+        self.assertFalse(upgrade["ineffability_achieved"])
+        self.assertTrue(upgrade["ineffability_self_upgrade_enabled"])
+        self.assertGreater(upgrade["schema_growth_proposed"], 0)
+        self.assertGreaterEqual(upgrade["schema_growth_verified"], 1)
+        self.assertGreaterEqual(upgrade["schema_growth_abstained"], 1)
+        self.assertGreaterEqual(upgrade["ineffability_self_upgrades_applied"], 1)
+        self.assertTrue(upgrade["frontier_shift"]["shifted"])
+        self.assertGreater(upgrade["frontier_shift"]["after"], 0.0)
+        self.assertNotEqual(
+            upgrade["frontier_shift"]["before"], upgrade["frontier_shift"]["after"]
+        )
+        applied = [p for p in upgrade["proposals"] if p["applied"]]
+        self.assertTrue(applied)
+        for proposal in applied:
+            self.assertTrue(proposal["schema_growth_proposal_id"].startswith("sgp_"))
+            self.assertEqual(proposal["target_module"], "frontier_axes.py")
+            self.assertTrue(proposal["proposed_primitive_or_axis"])
+            self.assertIn("previous_known_good_adapter", proposal["rollback_pointer"])
+            self.assertTrue(proposal["sandbox_ok"])
+        abstained = [p for p in upgrade["proposals"] if p["status"] == "abstained_honest"]
+        self.assertTrue(abstained)
+        self.assertTrue(
+            all(
+                p["blocked_reason"] == "honest_boundary_cannot_self_upgrade"
+                for p in abstained
+            )
+        )
+        state_path = self.root / "state" / "ineffability_frontier_state.json"
+        self.assertTrue(state_path.is_file())
+        state = json.loads(state_path.read_text("utf-8"))
+        self.assertEqual(state["active_adapter"], upgrade["active_adapter"])
+        self.assertNotEqual(state["active_adapter"], state["previous_known_good_adapter"])
+        snap = telos_module.ineffability_horizon_snapshot(self.root)
+        self.assertGreater(snap["ineffability_horizon_gap"], 0.0)
+        self.assertFalse(snap["ineffability_achieved"])
+        self.assertEqual(snap["applied_upgrade_count"], state["applied_upgrades"].__len__())
+        rollback = fa.run_ineffability_self_upgrade(
+            self.root, cycle=2, dry_run=False, regression_detected=True
+        )
+        self.assertTrue(rollback["rollback_performed"])
+        self.assertEqual(
+            rollback["rollback_reason"], "regression_detected_during_self_upgrade"
+        )
+        self.assertEqual(rollback["active_adapter"], rollback["previous_known_good_adapter"])
+        self.assertEqual(rollback["schema_growth_verified"], 0)
+        breaker = fa.run_ineffability_self_upgrade(
+            self.root, cycle=3, dry_run=False, prior_attempts=3
+        )
+        self.assertTrue(breaker["rollback_performed"])
+        self.assertEqual(
+            breaker["rollback_reason"], "circuit_breaker_tripped_self_upgrade"
+        )
+        expansion = fa.run_frontier_expansion(
+            self.root, cycle=1, dry_run=True, commit_self_upgrade=False
+        )
+        for forbidden in fa.REGULATIVE_FORBIDDEN_TAGS:
+            self.assertNotIn(forbidden, json.dumps(expansion).lower())
+
+    def test_pre_verbal_witness_gate_promote_and_quarantine(self) -> None:
+        rows_a = fa.pre_verbal_candidates(self.root, limit=4)
+        rows_b = fa.pre_verbal_candidates(self.root, limit=4)
+        self.assertEqual(rows_a, rows_b)
+        self.assertTrue(rows_a)
+        for row in rows_a:
+            self.assertEqual(row["discovery_stage"], "pre_verbal_candidate")
+            self.assertFalse(row["promotable"])
+            self.assertTrue(row["seed_independent"])
+        candidate = {
+            "candidate_id": "pvc_gate_test",
+            "discovery_stage": "pre_verbal_candidate",
+            "promotable": False,
+            "domain": "materials_science",
+            "axis": "microstructure_scale",
+            "physical_validation_required": True,
+        }
+        blocked = solver_factory.verify_post_hoc_witness(candidate)
+        self.assertFalse(blocked["allowed"])
+        self.assertEqual(blocked["blocked_reason"], "missing_post_hoc_witness")
+        routed = idr.route_witness_gate_results(
+            self.root, [candidate], dry_run=False
+        )
+        self.assertEqual(routed["promoted_count"], 0)
+        self.assertEqual(routed["blocked_missing_witness"], 1)
+        self.assertEqual(routed["blocked_reason"], "missing_post_hoc_witness")
+        state = json.loads(
+            (self.root / "state" / "insider_defects.json").read_text("utf-8")
+        )
+        self.assertTrue(state["quarantine"])
+        self.assertEqual(
+            state["quarantine"][0].get("blocked_reason"), "missing_post_hoc_witness"
+        )
+        self.assertEqual(
+            state["quarantine"][0].get("discovery_stage"), "pre_verbal_candidate"
+        )
+        good = {
+            **candidate,
+            "candidate_id": "pvc_gate_good",
+            "post_hoc_explanation": "bounded diff and constraint check passed",
+            "witness_type": "diff_invariant",
+            "witness_payload": {"diff": "zero", "constraint": "retained"},
+            "constraint_retention_ok": True,
+            "translation_semantic_mismatch": False,
+        }
+        allowed = solver_factory.verify_post_hoc_witness(good)
+        self.assertTrue(allowed["allowed"])
+        self.assertTrue(allowed["promotable"])
+        self.assertEqual(allowed["decision"], "promoted_discovery")
+        promoted = solver_factory.promote_pre_verbal_candidate(
+            good, repo_root=self.root, dry_run=False
+        )
+        self.assertTrue(promoted["promoted"])
+        self.assertEqual(promoted["discovery_stage"], "promoted_discovery")
+        self.assertTrue(promoted["promotable"])
+        self.assertTrue(promoted["witness_verified"])
+        self.assertFalse(promoted["formal_proof_claimed"])
+        self.assertTrue(promoted["physical_validation_required"])
+        self.assertTrue(
+            (self.root / "state" / "promoted_discoveries.json").is_file()
+        )
+        invalid = {**good, "witness_payload": {}}
+        self.assertEqual(
+            solver_factory.verify_post_hoc_witness(invalid)["blocked_reason"],
+            "missing_post_hoc_witness",
+        )
+        mismatch = {**good, "translation_semantic_mismatch": True}
+        self.assertEqual(
+            solver_factory.verify_post_hoc_witness(mismatch)["blocked_reason"],
+            "missing_post_hoc_witness",
+        )
+        compiler_result = peak_compiler.compile_peak_artifacts(
+            ["improve solver reliability"], repo_root=self.root, cycle=1, seed=2
+        )
+        self.assertTrue(compiler_result["pre_verbal_candidates"])
+        self.assertTrue(
+            all(
+                c["discovery_stage"] == "pre_verbal_candidate"
+                and c["promotable"] is False
+                for c in compiler_result["pre_verbal_candidates"]
+            )
+        )
+        self.assertEqual(
+            compiler_result["pre_verbal_candidates"],
+            compiler_result["pre_verbal_candidates"],
+        )
+        snapshot = telos_module.pre_verbal_candidate_snapshot(self.root, limit=3)
+        self.assertEqual(snapshot["discovery_stage"], "pre_verbal_candidate")
+        self.assertFalse(snapshot["promotable"])
+        self.assertEqual(snapshot["candidate_count"], 3)
+
+    def test_equitability_metrics_symmetry_and_starvation_free_queues(self) -> None:
+        uniform = fa.domain_quota_entropy({"a": 3, "b": 3, "c": 3, "d": 3})
+        skewed = fa.domain_quota_entropy({"a": 12, "b": 1, "c": 1, "d": 1})
+        self.assertAlmostEqual(uniform, 1.0, places=5)
+        self.assertLess(skewed, uniform)
+        self.assertEqual(fa.domain_quota_entropy({}), 0.0)
+        equitability = fa.equitability_metrics(self.root)
+        self.assertGreaterEqual(equitability["domain_quota_gini_or_entropy"], 0.0)
+        self.assertLessEqual(equitability["domain_quota_gini_or_entropy"], 1.0)
+        self.assertTrue(equitability["formalism_bridge_symmetry_ok"])
+        self.assertTrue(equitability["queue_fairness_starvation_free"])
+        self.assertGreaterEqual(equitability["equitability_score"], 0.0)
+        self.assertLessEqual(equitability["equitability_score"], 1.0)
+        symmetry = solver_factory.formalism_bridge_symmetry()
+        self.assertTrue(symmetry["formalism_bridge_symmetry_ok"])
+        for formalism in (
+            "sympy",
+            "egraph_engine",
+            "z3-solver",
+            "python-sat",
+            "ortools",
+            "micro_solver",
+        ):
+            self.assertIn(formalism, symmetry["supported_formalisms"])
+        self.assertTrue(symmetry["heavy_slot_transparency"])
+        for slot in symmetry["heavy_slots"]:
+            if slot["slot"] in ("coqc", "lean", "isabelle") and not slot["available"]:
+                self.assertTrue(slot["unprovisioned_heavy_slot"])
+                self.assertEqual(slot["boundary_status"], "missing_backend")
+        items = [{"kind": "queue_a", "id": f"a{i}"} for i in range(10)] + [
+            {"kind": "queue_b", "id": f"b{i}"} for i in range(2)
+        ]
+        fair = idr.fair_queue_order(items, 6)
+        self.assertEqual(len(fair), 6)
+        kinds = [row["kind"] for row in fair]
+        self.assertGreaterEqual(kinds.count("queue_b"), 1)
+        self.assertLessEqual(kinds.count("queue_a") - kinds.count("queue_b"), 2)
+        queue_metrics = idr.queue_fairness_metrics(self.root)
+        self.assertTrue(queue_metrics["queue_fairness_starvation_free"])
+        forwarder = gmail_forwarder.run_forwarder(self.root, dry_run=True, env={})
+        self.assertTrue(forwarder["queue_fairness_starvation_free"])
+        self.assertIn("internal_redirected", forwarder)
+        many = [
+            {"kind": "kind_a", "fingerprint": f"a{i}"}
+            for i in range(10)
+        ] + [{"kind": "kind_b", "fingerprint": f"b{i}"} for i in range(2)]
+        ordered = gmail_forwarder.fair_alert_order(many, 4)
+        self.assertEqual(len(ordered), 4)
+        self.assertGreaterEqual(
+            sum(1 for row in ordered if row["kind"] == "kind_b"), 1
+        )
+        extra_temp = tempfile.TemporaryDirectory()
+        try:
+            root2 = Path(extra_temp.name)
+            (root2 / "state").mkdir(parents=True, exist_ok=True)
+            (root2 / "state" / "solver_gaps.json").write_text(
+                json.dumps(
+                    {
+                        "gaps": [
+                            {"key": f"g{i}", "reason": "optional_package_missing:x"}
+                            for i in range(5)
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (root2 / "state" / "insider_defects.json").write_text(
+                json.dumps(
+                    {
+                        "human_tasks": [
+                            {
+                                "kind": "physical_validation",
+                                "detail": "test hardware",
+                                "classification": "requires_real_human_task",
+                                "action": "do it",
+                            }
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            dry = gmail_forwarder.run_forwarder(root2, dry_run=True, env={})
+            self.assertGreaterEqual(dry["internal_redirected"], 1)
+            self.assertGreater(dry["deliverable_alerts"], 0)
+            self.assertGreater(dry["would_spool"], 0)
+            self.assertTrue(dry["queue_fairness_starvation_free"])
+        finally:
+            extra_temp.cleanup()
+
+    def test_forbidden_ineffability_closure_tags_rejected(self) -> None:
+        tags = report_linter.assert_no_false_closure(
+            "ineffable_solved ineffable_achieved 100%_proved kernel_proved "
+            "physically_proven_without_testing achieved_absolute"
+        )
+        for expected in (
+            "ineffable_solved",
+            "ineffable_achieved",
+            "100%_proved",
+            "kernel_proved",
+            "physically_proven_without_testing",
+            "achieved_absolute",
+        ):
+            self.assertIn(expected, tags)
+        self.assertIn("ineffable_solved", fa.REGULATIVE_FORBIDDEN_TAGS)
+        self.assertIn("ineffable_achieved", peak_compiler.REGULATIVE_FORBIDDEN_TAGS)
+        for forbidden in ("ineffable_solved", "ineffable_achieved"):
+            self.assertIn(forbidden, report_linter.FORBIDDEN_CLOSURE_TAGS)
+        candidate = {
+            "candidate_id": "pvc_forbidden",
+            "discovery_stage": "pre_verbal_candidate",
+            "promotable": False,
+            "post_hoc_explanation": "ineffable_solved by magic",
+            "witness_type": "constraint_check",
+            "witness_payload": {"ok": True},
+            "constraint_retention_ok": True,
+            "translation_semantic_mismatch": False,
+        }
+        rejected = solver_factory.verify_post_hoc_witness(candidate)
+        self.assertFalse(rejected["allowed"])
+        self.assertEqual(rejected["blocked_reason"], "forbidden_closure_tag")
 
 
 if __name__ == "__main__":

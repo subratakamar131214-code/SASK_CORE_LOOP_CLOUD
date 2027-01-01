@@ -68,7 +68,9 @@ DEFAULT_TARGETS: Dict[str, str] = {
 }
 
 # Genuine caveats/warnings are preserved and quarantined, never scrubbed.
-PRESERVE_KINDS = frozenset({"buried_caveat", "caveat", "warning", "genuine_warning"})
+PRESERVE_KINDS = frozenset(
+    {"buried_caveat", "caveat", "warning", "genuine_warning", "pre_verbal_witness_gate"}
+)
 
 # Blockers that cannot be resolved by code/tests/solvers.
 HUMAN_TASK_ACTIONS: Dict[str, str] = {
@@ -959,6 +961,121 @@ def route_escalation_result(
     return {"ok": True, "routed": True, "observed": observed}
 
 
+def fair_queue_order(items: Sequence[Mapping[str, Any]], limit: int) -> List[Mapping[str, Any]]:
+    """Round-robin across defect kinds/queues so no class starves."""
+    rows = [item for item in (items or []) if isinstance(item, Mapping)]
+    max_items = max(0, int(limit))
+    if max_items <= 0 or len(rows) <= max_items:
+        return rows[:max_items] if max_items else []
+    buckets: Dict[str, List[Mapping[str, Any]]] = {}
+    for item in rows:
+        kind = str(item.get("kind") or item.get("queue") or "unknown").strip().lower()
+        buckets.setdefault(kind, []).append(item)
+    order = sorted(buckets)
+    selected: List[Mapping[str, Any]] = []
+    index = 0
+    while len(selected) < max_items:
+        progressed = False
+        for kind in order:
+            bucket = buckets.get(kind) or []
+            if not bucket:
+                continue
+            selected.append(bucket.pop(0))
+            progressed = True
+            if len(selected) >= max_items:
+                break
+        if not progressed:
+            break
+        index += 1
+    return selected
+
+
+def queue_fairness_metrics(repo_root: Optional[Path | str] = None) -> Dict[str, Any]:
+    """Bounded fairness snapshot across open, quarantine, human, and route queues."""
+    root = Path(repo_root) if repo_root is not None else ROOT
+    router = DefectRouter(root)
+    state = router.load_state()
+    counts = {
+        "open": len(state.get("open") or []),
+        "quarantine": len(state.get("quarantine") or []),
+        "human_tasks": len(state.get("human_tasks") or []),
+        "routes": len(state.get("routes") or []),
+        "regression_checks": len(state.get("regression_checks") or []),
+    }
+    caps = {
+        "open": MAX_OPEN,
+        "quarantine": MAX_SEEN,
+        "human_tasks": MAX_SEEN,
+        "routes": MAX_SEEN,
+        "regression_checks": MAX_REGRESSIONS,
+    }
+    bounded = all(counts[name] <= caps[name] for name in counts)
+    return {
+        "ok": bool(bounded),
+        "queue_fairness_starvation_free": bool(bounded),
+        "queue_counts": counts,
+        "queue_caps": caps,
+        "fair_order_policy": "round_robin_by_defect_kind_under_cap",
+        "bounded_queues": bool(bounded),
+    }
+
+
+def route_witness_gate_results(
+    repo_root: Optional[Path | str],
+    candidates: Sequence[Mapping[str, Any]],
+    *,
+    dry_run: bool = False,
+) -> Dict[str, Any]:
+    """Gate pre-verbal candidates; valid ones promote, invalid ones quarantine."""
+    root = Path(repo_root) if repo_root is not None else ROOT
+    import solver_factory
+
+    promoted: List[Dict[str, Any]] = []
+    blocked: List[Dict[str, Any]] = []
+    defects: List[Dict[str, Any]] = []
+    for raw in list(candidates or [])[:16]:
+        if not isinstance(raw, Mapping):
+            continue
+        outcome = solver_factory.promote_pre_verbal_candidate(
+            raw, repo_root=root, dry_run=dry_run
+        )
+        if outcome.get("promoted"):
+            promoted.append(outcome)
+            continue
+        cid = str(raw.get("candidate_id") or raw.get("domain") or "pre_verbal")
+        blocked.append(outcome)
+        defects.append(
+            _defect(
+                "pre_verbal_witness_gate",
+                f"blocked pre-verbal candidate {cid}: {outcome.get('blocked_reason') or 'missing_post_hoc_witness'}",
+                key=cid,
+                preserve=True,
+                preserve_text=json.dumps(dict(raw), sort_keys=True, default=str)[:500],
+                blocked_reason=str(
+                    outcome.get("blocked_reason") or "missing_post_hoc_witness"
+                ),
+                candidate_id=cid,
+                discovery_stage="pre_verbal_candidate",
+                promotable=False,
+                formal_proof_claimed=False,
+            )
+        )
+    observed: Dict[str, Any] = {"captured_count": 0, "quarantined_count": 0, "quarantined": []}
+    if defects:
+        router = DefectRouter(root)
+        observed = router.observe(defects, apply_surgical=False, dry_run=dry_run)
+    return {
+        "ok": True,
+        "dry_run": bool(dry_run),
+        "promoted_count": len(promoted),
+        "blocked_missing_witness": len(blocked),
+        "blocked_reason": "missing_post_hoc_witness" if blocked else None,
+        "promoted": promoted,
+        "blocked": blocked,
+        "observed": observed,
+    }
+
+
 def _capability_fallback_route(key: str) -> Optional[Dict[str, Any]]:
     """Return the declared capability fallback route for a ``domain|variant`` key."""
     if "|" not in str(key or ""):
@@ -1409,9 +1526,12 @@ class DefectRouter:
         processed = 0
         now = _utc_now()
 
-        for raw in defects or []:
-            if not isinstance(raw, Mapping) or not raw:
-                continue
+        source_defects: List[Mapping[str, Any]] = [
+            raw for raw in (defects or []) if isinstance(raw, Mapping) and raw
+        ]
+        if len(source_defects) > self.max_per_cycle:
+            source_defects = fair_queue_order(source_defects, self.max_per_cycle)
+        for raw in source_defects:
             if processed >= self.max_per_cycle:
                 break
             kind = str(raw.get("kind") or "").strip().lower()
@@ -1522,6 +1642,12 @@ class DefectRouter:
                     "reason": record["quarantine_reason"],
                     "quarantined_at": now,
                 }
+                if raw.get("blocked_reason"):
+                    quarantine_entry["blocked_reason"] = raw.get("blocked_reason")
+                if raw.get("discovery_stage"):
+                    quarantine_entry["discovery_stage"] = raw.get("discovery_stage")
+                if raw.get("candidate_id"):
+                    quarantine_entry["candidate_id"] = raw.get("candidate_id")
                 state["quarantine"].append(quarantine_entry)
                 quarantined.append(quarantine_entry)
                 stats["quarantined"] = int(stats.get("quarantined", 0)) + 1
@@ -2007,6 +2133,7 @@ def run_cycle(
     result["summary"] = router.summary()
     result["defects_detected"] = len(defects)
     result["ineffability_escalations"] = summarize_escalations(escalation_results)
+    result["queue_fairness"] = queue_fairness_metrics(root)
     try:
         from scripts.inbox_gmail_forwarder import run_forwarder
 

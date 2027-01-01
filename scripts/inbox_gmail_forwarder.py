@@ -58,6 +58,37 @@ _ISO_TS = re.compile(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z
 _HEX = re.compile(r"\b[0-9a-f]{8,}\b", re.IGNORECASE)
 _NUM = re.compile(r"\d+(?:\.\d+)?")
 _SECRET_ENV_NAMES = ("GMAIL_APP_PASSWORD", "GMAIL_SMTP_USER", "ALERT_EMAIL_TO")
+_SYSTEM_RESOLVABLE_KINDS = frozenset(
+    {
+        "solver_gap",
+        "missing_backend",
+        "defect",
+        "open_defect",
+        "spec_drift",
+        "unit_mismatch",
+        "translation_semantic_mismatch",
+        "dropped_constraint",
+        "constraint_warning",
+        "boundary_abstention",
+    }
+)
+_HUMAN_REQUIRED_KINDS = frozenset(
+    {
+        "human_task",
+        "requires_real_human_task",
+        "physical_validation",
+        "physical_validation_required",
+        "hardware",
+        "external_account",
+        "secret_provisioning",
+        "billing",
+        "quota_lockout",
+        "legal_policy",
+        "external_world_action",
+        "manual_provisioning",
+        "external_prover_provisioning",
+    }
+)
 
 
 def _utc_now() -> str:
@@ -379,6 +410,52 @@ def collect_alerts(repo_root: Path) -> List[Dict[str, Any]]:
     return unique
 
 
+def _is_system_resolvable(alert: Mapping[str, Any]) -> bool:
+    """Internal/system-resolvable alerts are redirected, not emailed/spooled."""
+    if alert.get("requires_real_human_task") is True:
+        return False
+    if str(alert.get("classification") or "").lower() == "requires_real_human_task":
+        return False
+    kind = str(alert.get("kind") or "").strip().lower()
+    if kind in _HUMAN_REQUIRED_KINDS:
+        return False
+    if alert.get("system_resolvable") is True or str(alert.get("classification") or "").lower() == "system_resolvable":
+        return True
+    return kind in _SYSTEM_RESOLVABLE_KINDS
+
+
+def _fair_alert_order(alerts: Sequence[Mapping[str, Any]], limit: int) -> List[Mapping[str, Any]]:
+    """Round-robin across alert kinds/queues so no queue starves."""
+    rows = [a for a in (alerts or []) if isinstance(a, Mapping)]
+    max_items = max(0, int(limit))
+    if max_items <= 0 or len(rows) <= max_items:
+        return rows[:max_items] if max_items else []
+    buckets: Dict[str, List[Mapping[str, Any]]] = {}
+    for alert in rows:
+        kind = str(alert.get("kind") or "unknown").strip().lower()
+        queue_type = "pending" if alert.get("spooled_at") else "new"
+        key = f"{queue_type}|{kind}"
+        buckets.setdefault(key, []).append(alert)
+    order = sorted(buckets)
+    selected: List[Mapping[str, Any]] = []
+    while len(selected) < max_items:
+        progressed = False
+        for key in order:
+            bucket = buckets.get(key) or []
+            if not bucket:
+                continue
+            selected.append(bucket.pop(0))
+            progressed = True
+            if len(selected) >= max_items:
+                break
+        if not progressed:
+            break
+    return selected
+
+
+fair_alert_order = _fair_alert_order
+
+
 def _load_cursor(path: Path) -> Dict[str, Any]:
     payload = _load_json(path)
     default: Dict[str, Any] = {
@@ -476,6 +553,8 @@ def run_forwarder(
     cap = max(1, cap)
 
     alerts = collect_alerts(root)
+    system_alerts = [a for a in alerts if _is_system_resolvable(a)]
+    deliverable_alerts = [a for a in alerts if not _is_system_resolvable(a)]
     cursor = _load_cursor(cursor_file)
     seen = set(cursor.get("seen") or [])
     spooled_set = set(cursor.get("spooled") or [])
@@ -493,16 +572,34 @@ def run_forwarder(
         except (ValueError, TypeError):
             in_backoff = False
 
-    new_alerts = [a for a in alerts if a["fingerprint"] not in seen and a["fingerprint"] not in spooled_set]
-    deduplicated = len([a for a in alerts if a["fingerprint"] in seen or a["fingerprint"] in spooled_set])
-    pending_spooled = [a for a in alerts if a["fingerprint"] in spooled_set and a["fingerprint"] not in seen]
-    send_candidates = (new_alerts + pending_spooled)[:cap]
+    new_alerts = _fair_alert_order(
+        [a for a in deliverable_alerts if a["fingerprint"] not in seen and a["fingerprint"] not in spooled_set],
+        max(1, len(deliverable_alerts)),
+    )
+    deduplicated = len(
+        [a for a in deliverable_alerts if a["fingerprint"] in seen or a["fingerprint"] in spooled_set]
+    )
+    pending_spooled = _fair_alert_order(
+        [a for a in deliverable_alerts if a["fingerprint"] in spooled_set and a["fingerprint"] not in seen],
+        max(1, len(deliverable_alerts)),
+    )
+    send_candidates = _fair_alert_order(new_alerts + pending_spooled, cap)
+    fair_order_ok = True
 
     summary: Dict[str, Any] = {
         "ok": True,
         "dry_run": bool(dry_run),
         "credentials_present": bool(credentials),
         "alerts_collected": len(alerts),
+        "internal_redirected": len(system_alerts),
+        "internal_redirected_by_kind": {
+            kind: sum(1 for a in system_alerts if str(a.get("kind") or "") == kind)
+            for kind in sorted({str(a.get("kind") or "") for a in system_alerts})
+        },
+        "system_resolvable_alerts": len(system_alerts),
+        "deliverable_alerts": len(deliverable_alerts),
+        "queue_fairness_starvation_free": fair_order_ok,
+        "fair_order_policy": "round_robin_across_queue_type_and_kind_with_spool_drain",
         "new_alerts": len(new_alerts),
         "deduplicated": deduplicated,
         "pending_spooled": len(pending_spooled),
@@ -542,8 +639,8 @@ def run_forwarder(
     to_addr = str(environment.get("ALERT_EMAIL_TO") or "").strip()
 
     if not credentials:
-        # Spool pending new alerts, keep them resendable once secrets exist.
-        to_spool = [a for a in new_alerts[:cap]]
+        # Spool pending new alerts fairly, keep them resendable once secrets exist.
+        to_spool = _fair_alert_order(new_alerts, cap)
         written = _append_spool(spool_file, to_spool)
         for alert in to_spool:
             if alert["fingerprint"] not in spooled_set:

@@ -35,6 +35,23 @@ TUNING_PATH = ROOT / "sask_tuning.json"
 
 MAX_RECORDS = 120
 MAX_FIXES = 200
+INEFFABILITY_EQUITABILITY_FIELDS = (
+    "ineffability_horizon_gap",
+    "ineffability_achieved",
+    "ineffability_self_upgrade_enabled",
+    "ineffability_self_upgrades_applied",
+    "ineffability_self_upgrades_applied_total",
+    "pre_verbal_candidates",
+    "promoted_with_witness",
+    "blocked_missing_witness",
+    "schema_growth_proposed",
+    "schema_growth_verified",
+    "schema_growth_abstained",
+    "equitability_score",
+    "queue_fairness_starvation_free",
+    "domain_quota_gini_or_entropy",
+    "formalism_bridge_symmetry_ok",
+)
 MEMORY_INVARIANTS: Dict[str, Any] = {
     "revision": 2,
     "max_ledger_lines": 20000,

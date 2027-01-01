@@ -362,6 +362,13 @@ class EngineeringEngine:
         for key in REQUIRED_METRIC_KEYS:
             record[key] = metrics.get(key)
         record["wall_hit_reasons"] = list(metrics.get("wall_hit_reasons") or [])
+        try:
+            from cycle_telemetry import INEFFABILITY_EQUITABILITY_FIELDS
+
+            for key in INEFFABILITY_EQUITABILITY_FIELDS:
+                record[key] = metrics.get(key)
+        except Exception:
+            pass
         if isinstance(result.get("build_protocol"), Mapping):
             record["build_protocol"] = dict(result["build_protocol"])
 
@@ -1425,6 +1432,7 @@ class EngineeringEngine:
                 records=records,
                 cycle=self.cycle,
                 dry_run=self.dry_run,
+                commit_self_upgrade=True,
             )
         except Exception:
             self.silent_fallbacks.append("frontier_expansion_unavailable")
@@ -1568,6 +1576,82 @@ class EngineeringEngine:
         )
         metrics["regulative_absolute_achieved"] = False
         metrics["regulative_non_closing"] = True
+        self_upgrade = (frontier_summary or {}).get("ineffability_self_upgrade") or {}
+        equitability = (frontier_summary or {}).get("equitability") or {}
+        if not equitability:
+            try:
+                import frontier_axes
+
+                equitability = frontier_axes.equitability_metrics(
+                    self.repo_root, frontier_summary=frontier_summary
+                )
+            except Exception:
+                equitability = {}
+        pre_verbal_rows = list(
+            (peak_summary or {}).get("pre_verbal_candidates")
+            or (frontier_summary or {}).get("pre_verbal_candidates")
+            or []
+        )[:8]
+        promoted_with_witness = 0
+        blocked_missing_witness = 0
+        try:
+            import report_linter
+
+            for candidate in pre_verbal_rows:
+                decision = report_linter.post_hoc_witness_decision(candidate)
+                if decision.get("allowed"):
+                    promoted_with_witness += 1
+                else:
+                    blocked_missing_witness += 1
+        except Exception:
+            promoted_with_witness = 0
+            blocked_missing_witness = len(pre_verbal_rows)
+        metrics["horizon_mode"] = str(
+            horizon_source.get("horizon_mode")
+            or "regulative_absolute_and_ineffability_horizon"
+        )
+        metrics["regulative_horizon_mode"] = str(
+            horizon_source.get("regulative_horizon_mode")
+            or "regulative_absolute_asymptotic"
+        )
+        metrics["ineffability_horizon_gap"] = float(
+            (frontier_summary or {}).get("ineffability_horizon_gap")
+            or horizon_source.get("ineffability_horizon_gap")
+            or self_upgrade.get("ineffability_horizon_gap_after")
+            or 0.000001
+        )
+        metrics["ineffability_achieved"] = False
+        metrics["ineffability_self_upgrade_enabled"] = True
+        metrics["ineffability_self_upgrades_applied"] = int(
+            self_upgrade.get("ineffability_self_upgrades_applied", 0) or 0
+        )
+        metrics["ineffability_self_upgrades_applied_total"] = int(
+            self_upgrade.get("ineffability_self_upgrades_applied_total", 0) or 0
+        )
+        metrics["schema_growth_proposed"] = int(
+            self_upgrade.get("schema_growth_proposed", 0) or 0
+        )
+        metrics["schema_growth_verified"] = int(
+            self_upgrade.get("schema_growth_verified", 0) or 0
+        )
+        metrics["schema_growth_abstained"] = int(
+            self_upgrade.get("schema_growth_abstained", 0) or 0
+        )
+        metrics["pre_verbal_candidates"] = len(pre_verbal_rows)
+        metrics["promoted_with_witness"] = promoted_with_witness
+        metrics["blocked_missing_witness"] = blocked_missing_witness
+        metrics["domain_quota_gini_or_entropy"] = float(
+            equitability.get("domain_quota_gini_or_entropy", 0.0) or 0.0
+        )
+        metrics["formalism_bridge_symmetry_ok"] = bool(
+            equitability.get("formalism_bridge_symmetry_ok", False)
+        )
+        metrics["queue_fairness_starvation_free"] = bool(
+            equitability.get("queue_fairness_starvation_free", False)
+        )
+        metrics["equitability_score"] = float(
+            equitability.get("equitability_score", 0.0) or 0.0
+        )
 
         # 1. Wish funnel expansion (stage 1 specs, dedup gate) via wish_engine.
         try:

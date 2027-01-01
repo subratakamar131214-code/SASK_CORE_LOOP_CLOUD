@@ -884,15 +884,24 @@ def snapshot() -> Dict[str, Any]:
     try:
         import frontier_axes
 
+        ineff = frontier.get("ineffability_frontier_state") or {}
         horizon = frontier_axes.regulative_horizon_metadata(
             breadth=int(frontier.get("domain_count", 0) or 0),
             depth=int(frontier.get("axis_count", 0) or 0),
-            synthesis=len(covered),
+            synthesis=len(covered)
+            + int(ineff.get("tracked_boundary_count", 0) or 0)
+            + int(ineff.get("applied_upgrade_count", 0) or 0),
+            boundary_count=int(ineff.get("tracked_boundary_count", 0) or 0),
+            self_upgrades=int(ineff.get("applied_upgrade_count", 0) or 0),
         )
     except Exception:
         horizon = {
-            "horizon_mode": "regulative_absolute_asymptotic",
+            "horizon_mode": "regulative_absolute_and_ineffability_horizon",
+            "regulative_horizon_mode": "regulative_absolute_asymptotic",
             "horizon_gap": 0.000001,
+            "ineffability_horizon_gap": 0.000001,
+            "ineffability_achieved": False,
+            "ineffability_self_upgrade_enabled": True,
             "regulative_horizon": "never_reached_asymptotic_ceiling_no_closure",
             "non_closing": True,
             "absolute_achieved": False,
@@ -901,7 +910,11 @@ def snapshot() -> Dict[str, Any]:
         "version": 1,
         "outcomes": list(OUTCOMES),
         "horizon_mode": horizon["horizon_mode"],
+        "regulative_horizon_mode": horizon.get("regulative_horizon_mode", "regulative_absolute_asymptotic"),
         "horizon_gap": horizon["horizon_gap"],
+        "ineffability_horizon_gap": horizon.get("ineffability_horizon_gap"),
+        "ineffability_achieved": False,
+        "ineffability_self_upgrade_enabled": True,
         "regulative_horizon": horizon["regulative_horizon"],
         "non_closing": True,
         "absolute_achieved": False,

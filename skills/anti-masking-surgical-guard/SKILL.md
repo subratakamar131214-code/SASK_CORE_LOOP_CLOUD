@@ -26,6 +26,12 @@ reporting, or when a failure could be hidden by a fallback or reclassification.
 5. Keep live quarantine parity: `0` misclassification into `missing_backend`.
 6. Confirm `reconcile_closed` only closes genuinely resolved defects.
 7. Re-run the smallest covering test after the guard is in place.
+8. Reject closure tags `ineffable_solved`, `ineffable_achieved`, and
+   `achieved_absolute` alongside the existing forbidden tags.
+9. Fail closed on pre-verbal promotions without a valid post-hoc witness;
+   quarantine with `blocked_reason=missing_post_hoc_witness`.
+10. On regression or circuit-breaker trip, roll back through
+   `active_adapter` / `previous_known_good_adapter` / `rollback_reason`.
 
 ## Hard invariants
 

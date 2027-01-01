@@ -527,3 +527,31 @@ defects each bounded cycle with no external LLM calls.
   honest abstention with minimal witness and routing). `report_linter` and
   `reconcile_closed` reject clearing `unrepresentable`/`out_of_scope` without
   verified solver/translation evidence.
+
+## 9. Ineffability horizon, witness gate, and equitability
+
+- **Paired horizon:** `horizon_mode=regulative_absolute_and_ineffability_horizon`
+  carries both a strictly positive `horizon_gap` and a strictly positive
+  `ineffability_horizon_gap`, with `ineffability_achieved=false` and
+  `ineffability_self_upgrade_enabled=true`. The prior mode stays recorded as
+  `regulative_horizon_mode=regulative_absolute_asymptotic`.
+- **Boundary-to-schema self-upgrade:** `frontier_axes.run_ineffability_self_upgrade`
+  tracks open `boundary_status`/`ceiling_reason`/`minimal_witness` records in a
+  bounded state file, synthesizes sandboxed proposals
+  (`schema_growth_proposal_id`, `target_module`, `proposed_primitive_or_axis`,
+  `rollback_pointer`), applies only additive verified upgrades, abstains on
+  unavoidable paradoxes, and shifts the gap onward. Regression or a 3-attempt
+  trip rolls back through `active_adapter`/`previous_known_good_adapter`.
+- **Pre-verbal witness gate:** `frontier_axes.pre_verbal_candidates` and
+  `compiler/peak_compiler.py` emit seed-independent `pre_verbal_candidate`
+  items with `promotable=false`. Promotion requires `post_hoc_explanation`,
+  valid `witness_type`, `witness_payload`, `constraint_retention_ok=true`, and
+  `translation_semantic_mismatch=false`; invalid items fail closed with
+  `blocked_reason=missing_post_hoc_witness` and quarantine.
+- **Equitability:** `frontier_axes.equitability_metrics` reports bounded
+  `domain_quota_gini_or_entropy`, `formalism_bridge_symmetry_ok`,
+  `queue_fairness_starvation_free`, and `equitability_score`. Defect routing
+  and the Gmail forwarder use round-robin fairness; system-resolvable alerts
+  redirect internally while human-required alerts spool/send fairly.
+- **Forbidden tags:** `ineffable_solved` and `ineffable_achieved` are forbidden
+  in addition to the existing closure tags.

@@ -1934,11 +1934,15 @@ def frontier_axis_snapshot(root: Union[str, Path, None] = None) -> Dict[str, Any
 
 
 def regulative_horizon_snapshot(root: Union[str, Path, None] = None) -> Dict[str, Any]:
-    """Return non-closing regulative-absolute horizon metadata (never reached)."""
+    """Return non-closing absolute + ineffability horizon metadata."""
     snap = frontier_axis_snapshot(root)
     return {
         "horizon_mode": snap.get("horizon_mode"),
+        "regulative_horizon_mode": snap.get("regulative_horizon_mode"),
         "horizon_gap": snap.get("horizon_gap"),
+        "ineffability_horizon_gap": snap.get("ineffability_horizon_gap"),
+        "ineffability_achieved": False,
+        "ineffability_self_upgrade_enabled": True,
         "regulative_horizon": snap.get("regulative_horizon"),
         "non_closing": True,
         "absolute_achieved": False,
@@ -1947,7 +1951,38 @@ def regulative_horizon_snapshot(root: Union[str, Path, None] = None) -> Dict[str
             "kernel_proved",
             "physically_proven_without_testing",
             "achieved_absolute",
+            "ineffable_solved",
+            "ineffable_achieved",
         ],
+    }
+
+
+def ineffability_horizon_snapshot(root: Union[str, Path, None] = None) -> Dict[str, Any]:
+    """Return tracked boundary gaps, self-upgrades, and non-closing gap."""
+    import frontier_axes
+
+    snap = frontier_axes.ineffability_frontier_snapshot(root)
+    snap["ineffability_achieved"] = False
+    snap["ineffability_self_upgrade_enabled"] = True
+    return snap
+
+
+def pre_verbal_candidate_snapshot(
+    root: Union[str, Path, None] = None,
+    *,
+    limit: int = 8,
+) -> Dict[str, Any]:
+    """Return bounded seed-independent pre-verbal candidates (not promotable)."""
+    import frontier_axes
+
+    rows = frontier_axes.pre_verbal_candidates(root, limit=limit)
+    return {
+        "ok": True,
+        "discovery_stage": "pre_verbal_candidate",
+        "promotable": False,
+        "seed_independent": True,
+        "candidates": rows,
+        "candidate_count": len(rows),
     }
 
 

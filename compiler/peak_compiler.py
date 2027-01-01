@@ -29,9 +29,18 @@ from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 SOURCE_MODES = ("wish", "fiction", "friction")
-HORIZON_MODE = "regulative_absolute_asymptotic"
+HORIZON_MODE = "regulative_absolute_and_ineffability_horizon"
+REGULATIVE_HORIZON_MODE = "regulative_absolute_asymptotic"
 FORBIDDEN_CLOSURE_TAGS = ("100%_proved", "kernel_proved", "physically_proven_without_testing")
-REGULATIVE_FORBIDDEN_TAGS = FORBIDDEN_CLOSURE_TAGS + ("achieved_absolute", "achieved absolute")
+REGULATIVE_FORBIDDEN_TAGS = FORBIDDEN_CLOSURE_TAGS + (
+    "achieved_absolute",
+    "achieved absolute",
+    "absolute achieved",
+    "ineffable_solved",
+    "ineffable_achieved",
+    "100% proved",
+    "100% proven",
+)
 
 
 def _regulative_horizon(breadth: int, depth: int, synthesis: int) -> Dict[str, Any]:
@@ -42,14 +51,53 @@ def _regulative_horizon(breadth: int, depth: int, synthesis: int) -> Dict[str, A
         return frontier_axes.regulative_horizon_metadata(breadth, depth, synthesis)
     except Exception:
         denominator = 1.0 + max(0, int(breadth)) + max(0, int(depth)) + max(0, int(synthesis))
+        ineff_gap = max(
+            0.000001,
+            round(1.0 / (denominator + max(0, int(breadth)) + max(0, int(depth))), 6),
+        )
         return {
             "horizon_mode": HORIZON_MODE,
+            "regulative_horizon_mode": REGULATIVE_HORIZON_MODE,
             "horizon_gap": max(0.000001, round(1.0 / denominator, 6)),
+            "ineffability_horizon_gap": ineff_gap,
+            "ineffability_achieved": False,
+            "ineffability_self_upgrade_enabled": True,
             "regulative_horizon": "never_reached_asymptotic_ceiling_no_closure",
             "non_closing": True,
             "absolute_achieved": False,
             "forbidden_closure_tags": list(REGULATIVE_FORBIDDEN_TAGS),
         }
+
+
+def pre_verbal_candidates(*, limit: int = 8) -> List[Dict[str, Any]]:
+    """Seed-independent sub-symbolic candidates for conceptual axes."""
+    rows: List[Dict[str, Any]] = []
+    for horizon in sorted(TRANSCENDENTAL_HORIZONS):
+        for axis in _BASE_EXPANSION_AXES.get(horizon) or ():
+            key = f"pre_verbal_compiler|{horizon}|{axis}"
+            rows.append(
+                {
+                    "candidate_id": "pvc_" + _sha(key)[:12],
+                    "discovery_stage": "pre_verbal_candidate",
+                    "promotable": False,
+                    "seed_independent": True,
+                    "horizon": horizon,
+                    "axis": str(axis),
+                    "concept_hint": None,
+                    "sub_symbolic_signal": [
+                        round(_unit(key, "a"), 6),
+                        round(_unit(key, "b"), 6),
+                        round(_unit(key, "c"), 6),
+                    ],
+                    "witness_status": "not_yet_witnessed",
+                    "physical_validation_required": bool(
+                        (TRANSCENDENTAL_HORIZONS.get(horizon) or {}).get("physical")
+                    ),
+                    "source": "peak_compiler.pre_verbal",
+                }
+            )
+    rows.sort(key=lambda row: (-float(row["sub_symbolic_signal"][0]), row["candidate_id"]))
+    return rows[: max(0, int(limit))]
 PHYSICAL_MARKERS = (
     "hardware",
     "device",
@@ -944,10 +992,16 @@ class PeakCompiler:
             "engine": "peak_compiler",
             "version": 2,
             "horizon_mode": horizon["horizon_mode"],
+            "regulative_horizon_mode": horizon.get("regulative_horizon_mode"),
             "horizon_gap": horizon["horizon_gap"],
+            "ineffability_horizon_gap": horizon.get("ineffability_horizon_gap"),
+            "ineffability_achieved": False,
+            "ineffability_self_upgrade_enabled": True,
             "regulative_horizon": horizon["regulative_horizon"],
             "non_closing": True,
             "absolute_achieved": False,
+            "pre_verbal_candidates": pre_verbal_candidates(limit=8),
+            "pre_verbal_candidate_count": len(pre_verbal_candidates(limit=8)),
             "non_dual_pair_count": len(non_dual_pairs),
             "non_dual_pair_ids": non_dual_pairs,
             "cycle": int(cycle),
@@ -976,7 +1030,11 @@ class PeakCompiler:
             },
             "transcendental": {
                 "horizon_mode": horizon["horizon_mode"],
+                "regulative_horizon_mode": horizon.get("regulative_horizon_mode"),
                 "horizon_gap": horizon["horizon_gap"],
+                "ineffability_horizon_gap": horizon.get("ineffability_horizon_gap"),
+                "ineffability_achieved": False,
+                "ineffability_self_upgrade_enabled": True,
                 "regulative_horizon": horizon["regulative_horizon"],
                 "non_closing": True,
                 "absolute_achieved": False,

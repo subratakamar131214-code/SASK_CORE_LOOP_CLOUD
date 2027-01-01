@@ -21,7 +21,9 @@ artifact with the nearest bounded realizable variant and honest boundaries.
 3. For live cycles pass `use_archive=True` and `persist_archive=not dry_run`.
 4. Read `transcendental` metrics: breadth, emergent axes, depth hops, reframings,
    merge lineage, connectivity links, scope isolation, `horizon_mode`
-   (`regulative_absolute_asymptotic`), and non-closing `horizon_gap`.
+   (`regulative_absolute_and_ineffability_horizon`), non-closing `horizon_gap`,
+   `ineffability_horizon_gap`, and `pre_verbal_candidates`
+   (`discovery_stage=pre_verbal_candidate`, `promotable=false`).
    Each artifact also carries a `non_dual_tension_pair` linking wish/friction
    modes without claiming closure.
 5. Compile each reframing to its nearest bounded, falsifiable proxy.
@@ -46,7 +48,11 @@ artifact with the nearest bounded realizable variant and honest boundaries.
   terms in compiler expansion axes.
 - Preserve `physical_validation_required: true` for hardware, physics, biology,
   chemistry, materials, and matter-vision outputs.
-- Never emit `100%_proved`, `kernel_proved`, or `physically_proven_without_testing`.
+- Never emit `100%_proved`, `kernel_proved`, `physically_proven_without_testing`,
+  `achieved_absolute`, `ineffable_solved`, or `ineffable_achieved`.
+- Pre-verbal candidates stay non-promotable until a deterministic post-hoc
+  witness passes `report_linter.post_hoc_witness_decision`; invalid witnesses
+  quarantine with `blocked_reason=missing_post_hoc_witness`.
 - Never delete, rename, or move files or `.sask_*.json` snapshots; pruning is audit only.
 - Keep `nearest_realizable_variant.claims_physical_reality: false`.
 - Deterministic outputs for the same inputs, cycle, and seed.

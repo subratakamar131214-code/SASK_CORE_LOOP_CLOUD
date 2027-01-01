@@ -54,6 +54,16 @@ FORBIDDEN_CLOSURE_TAGS = (
     "achieved_absolute",
     "achieved absolute",
     "absolute achieved",
+    "ineffable_solved",
+    "ineffable_achieved",
+)
+WITNESS_TYPES = (
+    "counterexample",
+    "equivalence_bridge",
+    "constraint_check",
+    "unit_consistency",
+    "diff_invariant",
+    "simulation_trace",
 )
 BOUNDARY_OPEN_STATUSES = ("unrepresentable", "out_of_scope")
 _BOUNDARY_KINDS = (
@@ -199,6 +209,66 @@ def unverified_boundary_closure_lines(text: str) -> List[Dict[str, str]]:
             }
         )
     return issues
+
+
+def post_hoc_witness_decision(candidate: Mapping[str, Any]) -> Dict[str, Any]:
+    """Fail-closed post-hoc witness gate for pre-verbal discoveries."""
+    data = dict(candidate or {})
+    missing: List[str] = []
+    if str(data.get("discovery_stage") or "") != "pre_verbal_candidate":
+        missing.append("discovery_stage")
+    explanation = str(data.get("post_hoc_explanation") or "").strip()
+    if not explanation:
+        missing.append("post_hoc_explanation")
+    witness_type = str(data.get("witness_type") or "").strip().lower()
+    if witness_type not in WITNESS_TYPES:
+        missing.append("witness_type")
+    payload = data.get("witness_payload")
+    payload_valid = False
+    if isinstance(payload, Mapping):
+        payload_valid = bool(payload)
+    elif isinstance(payload, (list, tuple, str)):
+        payload_valid = bool(payload if not isinstance(payload, str) else payload.strip())
+    if not payload_valid:
+        missing.append("witness_payload")
+    if data.get("constraint_retention_ok") is not True:
+        missing.append("constraint_retention_ok")
+    if data.get("translation_semantic_mismatch") is not False:
+        missing.append("translation_semantic_mismatch")
+    tags = assert_no_false_closure(json.dumps(data, sort_keys=True, default=str))
+    if tags:
+        return {
+            "allowed": False,
+            "promotable": False,
+            "decision": "blocked_forbidden_closure_tag",
+            "blocked_reason": "forbidden_closure_tag",
+            "reason": "forbidden_closure_tag",
+            "forbidden_tags": tags,
+            "missing_fields": [],
+            "witness_type": witness_type or None,
+            "formal_proof_claimed": False,
+        }
+    if missing:
+        return {
+            "allowed": False,
+            "promotable": False,
+            "decision": "blocked_missing_post_hoc_witness",
+            "blocked_reason": "missing_post_hoc_witness",
+            "reason": "missing_post_hoc_witness",
+            "missing_fields": missing,
+            "witness_type": witness_type or None,
+            "formal_proof_claimed": False,
+        }
+    return {
+        "allowed": True,
+        "promotable": True,
+        "decision": "promoted_discovery",
+        "blocked_reason": None,
+        "reason": "verified_post_hoc_witness",
+        "missing_fields": [],
+        "witness_type": witness_type,
+        "formal_proof_claimed": False,
+    }
 
 
 def _is_clock_noise(line: str) -> bool:

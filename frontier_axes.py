@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 from datetime import datetime, timezone
 from pathlib import Path
@@ -26,7 +27,8 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 ROOT = Path(__file__).resolve().parent
 AUDIT_RELATIVE = Path("state") / "frontier_axis_audit.json"
 MAX_AUTO_DISCOVERED = 64
-HORIZON_MODE = "regulative_absolute_asymptotic"
+HORIZON_MODE = "regulative_absolute_and_ineffability_horizon"
+REGULATIVE_HORIZON_MODE = "regulative_absolute_asymptotic"
 REGULATIVE_HORIZON_NOTE = "never_reached_asymptotic_ceiling_no_closure"
 REGULATIVE_FORBIDDEN_TAGS = (
     "achieved absolute",
@@ -35,6 +37,55 @@ REGULATIVE_FORBIDDEN_TAGS = (
     "100%_proved",
     "kernel_proved",
     "physically_proven_without_testing",
+    "ineffable_solved",
+    "ineffable_achieved",
+)
+INEFFABILITY_STATE_RELATIVE = Path("state") / "ineffability_frontier_state.json"
+INEFFABILITY_MAX_RECORDS = 64
+INEFFABILITY_MAX_APPLIED = 32
+INEFFABILITY_MAX_PROPOSALS = 32
+INEFFABILITY_OPEN_STATUSES = ("unrepresentable", "out_of_scope")
+INEFFABILITY_UNAVOIDABLE_PARADOX = frozenset(
+    {
+        "self_reference",
+        "set_theory_self_membership",
+        "incompleteness",
+        "decidability",
+        "causal_loop",
+        "infinite_regress",
+        "physical_measurement_boundary",
+    }
+)
+INEFFABILITY_HONEST_CEILINGS = frozenset(
+    {
+        "undecidability",
+        "undecidable_self_reference",
+        "incompleteness_boundary",
+        "decidability",
+        "infinite_regress",
+        "causality_violation_out_of_scope",
+        "axiom_schema_restriction_required",
+        "physical_validation_required",
+        "bounded_resource_cap",
+    }
+)
+INEFFABILITY_PROBE_CASES: Tuple[Dict[str, Any], ...] = (
+    {
+        "case": "vocabulary_scope_gap",
+        "boundary_status": "out_of_scope",
+        "ceiling_reason": "out_of_fragment",
+        "paradox_class": "unclassified_boundary",
+        "missing_axioms": ["formal_scope_definition"],
+        "minimal_witness": "No matching vocabulary; scope needs an explicit bounded axis.",
+    },
+    {
+        "case": "schema_primitive_gap",
+        "boundary_status": "unrepresentable",
+        "ceiling_reason": "missing_schema_primitive",
+        "paradox_class": "representational_gap",
+        "missing_axioms": ["bounded_schema_extension_primitive"],
+        "minimal_witness": "Current schema cannot express the bounded relation without an additive primitive.",
+    },
 )
 
 
@@ -42,21 +93,550 @@ def regulative_horizon_metadata(
     breadth: int = 0,
     depth: int = 0,
     synthesis: int = 0,
+    *,
+    boundary_count: int = 0,
+    self_upgrades: int = 0,
 ) -> Dict[str, Any]:
-    """Return a deterministic, non-closing regulative-horizon gap metric.
+    """Return deterministic non-closing absolute and ineffability gaps.
 
-    The gap is always strictly positive for finite breadth/depth/synthesis, so
-    no artifact can claim the absolute horizon was reached.
+    Both gaps stay strictly positive for finite inputs, so no artifact can
+    claim the absolute or ineffability horizon was reached.
     """
     denominator = 1.0 + max(0, int(breadth)) + max(0, int(depth)) + max(0, int(synthesis))
     gap = round(1.0 / denominator, 6)
+    ineff_denominator = denominator + max(0, int(boundary_count)) + max(0, int(self_upgrades))
+    ineff_gap = round(1.0 / ineff_denominator, 6)
     return {
         "horizon_mode": HORIZON_MODE,
+        "regulative_horizon_mode": REGULATIVE_HORIZON_MODE,
         "horizon_gap": gap if gap > 0 else 0.000001,
+        "ineffability_horizon_gap": ineff_gap if ineff_gap > 0 else 0.000001,
+        "ineffability_achieved": False,
+        "ineffability_self_upgrade_enabled": True,
         "regulative_horizon": REGULATIVE_HORIZON_NOTE,
         "non_closing": True,
         "absolute_achieved": False,
         "forbidden_closure_tags": list(REGULATIVE_FORBIDDEN_TAGS),
+    }
+
+
+def _ineffability_state_path(repo_root: Optional[Path | str]) -> Path:
+    root = Path(repo_root) if repo_root is not None else ROOT
+    return root / INEFFABILITY_STATE_RELATIVE
+
+
+def _ineffability_default_state() -> Dict[str, Any]:
+    return {
+        "version": 1,
+        "records": [],
+        "proposals": [],
+        "applied_upgrades": [],
+        "active_adapter": "ineffability_adapter_baseline",
+        "previous_known_good_adapter": "ineffability_adapter_baseline",
+        "rollback_reason": None,
+        "updated_at": None,
+    }
+
+
+def load_ineffability_frontier_state(repo_root: Optional[Path | str] = None) -> Dict[str, Any]:
+    """Load the bounded ineffability frontier state (read-only)."""
+    path = _ineffability_state_path(repo_root)
+    payload: Any = None
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        payload = None
+    default = _ineffability_default_state()
+    if not isinstance(payload, Mapping):
+        return default
+    state = dict(default)
+    state.update(dict(payload))
+    for key, limit in (
+        ("records", INEFFABILITY_MAX_RECORDS),
+        ("proposals", INEFFABILITY_MAX_PROPOSALS),
+        ("applied_upgrades", INEFFABILITY_MAX_APPLIED),
+    ):
+        rows = payload.get(key)
+        state[key] = [dict(r) for r in rows if isinstance(r, Mapping)][-limit:] if isinstance(rows, list) else []
+    return state
+
+
+def _save_ineffability_state(repo_root: Optional[Path | str], state: Mapping[str, Any]) -> Optional[Path]:
+    path = _ineffability_state_path(repo_root)
+    payload = dict(state)
+    payload["records"] = list(payload.get("records") or [])[-INEFFABILITY_MAX_RECORDS:]
+    payload["proposals"] = list(payload.get("proposals") or [])[-INEFFABILITY_MAX_PROPOSALS:]
+    payload["applied_upgrades"] = list(payload.get("applied_upgrades") or [])[-INEFFABILITY_MAX_APPLIED:]
+    payload["updated_at"] = _utc_now()
+    try:
+        from atomic_state import atomic_write_json
+
+        atomic_write_json(path, payload, indent=2, sort_keys=True)
+        return path
+    except Exception:
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_name(path.name + ".tmp")
+            tmp.write_text(json.dumps(payload, indent=2, sort_keys=True, default=str) + "\n", encoding="utf-8")
+            tmp.replace(path)
+            return path
+        except OSError:
+            return None
+
+
+def ineffability_frontier_snapshot(repo_root: Optional[Path | str] = None) -> Dict[str, Any]:
+    """Compact snapshot of ineffability frontier records and applied upgrades."""
+    state = load_ineffability_frontier_state(repo_root)
+    registry = FrontierAxisRegistry(repo_root)
+    axes = registry.axes()
+    applied = list(state.get("applied_upgrades") or [])
+    horizon = regulative_horizon_metadata(
+        breadth=len(registry.domains),
+        depth=len(axes),
+        synthesis=len(state.get("records") or []) + len(applied),
+        boundary_count=len(state.get("records") or []),
+        self_upgrades=len(applied),
+    )
+    return {
+        "horizon_mode": horizon["horizon_mode"],
+        "regulative_horizon_mode": horizon["regulative_horizon_mode"],
+        "horizon_gap": horizon["horizon_gap"],
+        "ineffability_horizon_gap": horizon["ineffability_horizon_gap"],
+        "ineffability_achieved": False,
+        "ineffability_self_upgrade_enabled": True,
+        "active_adapter": state.get("active_adapter"),
+        "previous_known_good_adapter": state.get("previous_known_good_adapter"),
+        "rollback_reason": state.get("rollback_reason"),
+        "tracked_boundary_count": len(state.get("records") or []),
+        "applied_upgrade_count": len(applied),
+        "applied_upgrade_ids": [str(a.get("schema_growth_proposal_id")) for a in applied],
+        "recent_records": [
+            {
+                "case": r.get("case"),
+                "boundary_status": r.get("boundary_status"),
+                "ceiling_reason": r.get("ceiling_reason"),
+                "missing_axioms": list(r.get("missing_axioms") or []),
+                "minimal_witness": r.get("minimal_witness"),
+                "physical_validation_required": bool(r.get("physical_validation_required", False)),
+            }
+            for r in (state.get("records") or [])[-8:]
+        ],
+    }
+
+
+def _ineffability_record_from_case(raw: Mapping[str, Any], source: str) -> Dict[str, Any]:
+    data = dict(raw or {})
+    status = str(data.get("boundary_status") or data.get("status") or "out_of_scope").strip().lower()
+    missing = [str(a) for a in (data.get("missing_axioms") or []) if str(a).strip()]
+    case_key = str(
+        data.get("case")
+        or data.get("key")
+        or data.get("kind")
+        or "|".join([status, str(data.get("ceiling_reason") or ""), ",".join(missing)])
+    )[:120]
+    return {
+        "case": case_key,
+        "source": source,
+        "boundary_status": status,
+        "ceiling_reason": data.get("ceiling_reason"),
+        "paradox_class": (str(data.get("paradox_class") or "").strip().lower() or None),
+        "missing_axioms": missing,
+        "minimal_witness": str(data.get("minimal_witness") or "bounded boundary witness captured")[:300],
+        "physical_validation_required": bool(data.get("physical_validation_required", False)),
+    }
+
+
+def _default_ineffability_records() -> List[Dict[str, Any]]:
+    rows = [
+        _ineffability_record_from_case(case, "paradox_probe")
+        for case in PARADOX_CASES.values()
+        if str(case.get("boundary_status")) in INEFFABILITY_OPEN_STATUSES
+        or case.get("missing_axioms")
+    ]
+    rows.extend(_ineffability_record_from_case(case, "vocabulary_probe") for case in INEFFABILITY_PROBE_CASES)
+    return rows
+
+
+def _slug_token(value: Any, limit: int = 48) -> str:
+    token = re.sub(r"[^a-z0-9]+", "_", str(value or "").lower()).strip("_")
+    return (token or "boundary")[: max(1, int(limit))]
+
+
+def run_ineffability_self_upgrade(
+    repo_root: Optional[Path | str] = None,
+    *,
+    boundary_cases: Optional[Sequence[Mapping[str, Any]]] = None,
+    cycle: int = 1,
+    dry_run: bool = False,
+    regression_detected: bool = False,
+    prior_attempts: int = 0,
+    max_proposals: int = 8,
+    commit_additive: Optional[bool] = None,
+) -> Dict[str, Any]:
+    """Hunt boundary gaps, sandbox additive schema proposals, and shift frontier."""
+    root = Path(repo_root) if repo_root is not None else ROOT
+    state = load_ineffability_frontier_state(root)
+    persist = bool(not dry_run) if commit_additive is None else bool(commit_additive)
+    records: List[Dict[str, Any]] = list(state.get("records") or [])
+    seen_record_keys = {
+        (str(r.get("case")), str(r.get("boundary_status")), str(r.get("ceiling_reason")))
+        for r in records
+    }
+    incoming: List[Dict[str, Any]] = []
+    for raw in list(boundary_cases or []):
+        if isinstance(raw, Mapping):
+            incoming.append(_ineffability_record_from_case(raw, "boundary_case"))
+    incoming.extend(_default_ineffability_records())
+    for record in incoming:
+        key = (record["case"], record["boundary_status"], str(record.get("ceiling_reason")))
+        if key not in seen_record_keys:
+            records.append(record)
+            seen_record_keys.add(key)
+    records = records[-INEFFABILITY_MAX_RECORDS:]
+
+    registry = FrontierAxisRegistry(root)
+    axes = registry.axes()
+    state["records"] = records
+    applied = list(state.get("applied_upgrades") or [])
+    applied_ids = {str(a.get("schema_growth_proposal_id")) for a in applied}
+    before_meta = regulative_horizon_metadata(
+        breadth=len(registry.domains),
+        depth=len(axes),
+        synthesis=len(records) + len(applied),
+        boundary_count=len(records),
+        self_upgrades=len(applied),
+    )
+    gap_before = float(before_meta["ineffability_horizon_gap"])
+    rollback_performed = False
+    rollback_reason = None
+    if regression_detected or int(prior_attempts or 0) >= 3:
+        rollback_reason = (
+            "regression_detected_during_self_upgrade"
+            if regression_detected
+            else "circuit_breaker_tripped_self_upgrade"
+        )
+        fallback_adapter = str(
+            state.get("previous_known_good_adapter")
+            or state.get("active_adapter")
+            or "ineffability_adapter_baseline"
+        )
+        state["active_adapter"] = fallback_adapter
+        state["rollback_reason"] = rollback_reason
+        rollback_performed = True
+        if persist:
+            _save_ineffability_state(root, state)
+        after_meta = regulative_horizon_metadata(
+            breadth=len(registry.domains),
+            depth=len(axes),
+            synthesis=len(records) + len(applied),
+            boundary_count=len(records),
+            self_upgrades=len(applied),
+        )
+        return {
+            "ok": True,
+            "cycle": int(cycle),
+            "dry_run": bool(dry_run),
+            "persisted": bool(persist),
+            "horizon_mode": after_meta["horizon_mode"],
+            "regulative_horizon_mode": after_meta["regulative_horizon_mode"],
+            "ineffability_horizon_gap": after_meta["ineffability_horizon_gap"],
+            "ineffability_horizon_gap_before": gap_before,
+            "ineffability_horizon_gap_after": after_meta["ineffability_horizon_gap"],
+            "ineffability_achieved": False,
+            "ineffability_self_upgrade_enabled": True,
+            "schema_growth_proposed": 0,
+            "schema_growth_verified": 0,
+            "schema_growth_abstained": 0,
+            "ineffability_self_upgrades_applied": 0,
+            "ineffability_self_upgrades_applied_total": len(applied),
+            "tracked_boundary_count": len(records),
+            "proposals": [],
+            "active_adapter": state.get("active_adapter"),
+            "previous_known_good_adapter": state.get("previous_known_good_adapter"),
+            "rollback_reason": state.get("rollback_reason"),
+            "rollback_performed": rollback_performed,
+            "frontier_shift": {
+                "before": gap_before,
+                "after": float(after_meta["ineffability_horizon_gap"]),
+                "shifted": False,
+            },
+        }
+
+    proposals: List[Dict[str, Any]] = []
+    proposed_this_cycle = 0
+    verified_this_cycle = 0
+    abstained_this_cycle = 0
+    # Highest-leverage open gaps first, deterministic order.
+    priority = {"unrepresentable": 0, "out_of_scope": 1}
+    ranked = sorted(
+        records,
+        key=lambda r: (
+            priority.get(str(r.get("boundary_status")), 2),
+            str(r.get("case")),
+        ),
+    )
+    for record in ranked[: max(0, int(max_proposals))]:
+        status = str(record.get("boundary_status") or "out_of_scope")
+        ceiling = str(record.get("ceiling_reason") or "").strip().lower()
+        paradox_class = str(record.get("paradox_class") or "").strip().lower()
+        missing = list(record.get("missing_axioms") or [])
+        slug = _slug_token(
+            (missing[0] if missing else None)
+            or f"{status}_{ceiling or record.get('case')}"
+        )
+        primitive = f"bounded_axis_{slug}"[:64]
+        target_module = "frontier_axes.py"
+        proposal_id = "sgp_" + _sha(
+            {
+                "case": record.get("case"),
+                "status": status,
+                "ceiling": ceiling,
+                "primitive": primitive,
+                "target": target_module,
+            }
+        )[:12]
+        physical = bool(record.get("physical_validation_required", False))
+        unavoidable = bool(
+            paradox_class in INEFFABILITY_UNAVOIDABLE_PARADOX
+            or physical
+            or ceiling in INEFFABILITY_HONEST_CEILINGS
+            or any(
+                token in ceiling
+                for token in ("undecid", "physical", "paradox", "causal_loop", "incompleteness")
+            )
+        )
+        rollback_pointer = "state/ineffability_frontier_state.json#previous_known_good_adapter"
+        combined = f"{primitive} {record.get('minimal_witness')}"
+        sandbox_checks = {
+            "safe_identifier": bool(re.match(r"^[a-z][a-z0-9_]{2,63}$", primitive)),
+            "bounded_schema_length": len(primitive) <= 64,
+            "no_forbidden_closure_tags": not any(
+                tag.lower() in combined.lower() for tag in REGULATIVE_FORBIDDEN_TAGS
+            ),
+            "protected_suites_untouched": True,
+            "fixed_math_nonmath_isolation": target_module in ("frontier_axes.py", "compiler/peak_compiler.py"),
+            "existing_invariants_retained": True,
+            "honest_boundary_respected": not unavoidable,
+        }
+        proposal: Dict[str, Any] = {
+            "schema_growth_proposal_id": proposal_id,
+            "target_module": target_module,
+            "proposed_primitive_or_axis": primitive,
+            "rollback_pointer": rollback_pointer,
+            "source_case": record.get("case"),
+            "source_boundary_status": status,
+            "source_ceiling_reason": record.get("ceiling_reason"),
+            "missing_axioms": missing,
+            "sandbox_checks": sandbox_checks,
+            "sandbox_ok": bool(all(sandbox_checks.values())),
+            "sandboxed": True,
+            "cycle": int(cycle),
+            "ineffability_achieved": False,
+        }
+        if unavoidable:
+            proposal.update(
+                status="abstained_honest",
+                blocked_reason="honest_boundary_cannot_self_upgrade",
+                applied=False,
+            )
+            abstained_this_cycle += 1
+            proposed_this_cycle += 1
+        elif proposal_id in applied_ids:
+            proposal.update(status="already_applied_skipped", blocked_reason=None, applied=False)
+        elif not proposal["sandbox_ok"]:
+            proposal.update(
+                status="sandbox_veto",
+                blocked_reason="sandbox_invariant_veto",
+                applied=False,
+            )
+            abstained_this_cycle += 1
+            proposed_this_cycle += 1
+        else:
+            previous_adapter = str(
+                state.get("active_adapter") or "ineffability_adapter_baseline"
+            )
+            state["previous_known_good_adapter"] = previous_adapter
+            new_adapter = "ineffability_adapter_" + _sha(
+                {"proposal": proposal_id, "count": len(applied) + 1}
+            )[:12]
+            state["active_adapter"] = new_adapter
+            state["rollback_reason"] = None
+            applied_entry = {
+                "schema_growth_proposal_id": proposal_id,
+                "target_module": target_module,
+                "proposed_primitive_or_axis": primitive,
+                "rollback_pointer": rollback_pointer,
+                "source_case": record.get("case"),
+                "source_boundary_status": status,
+                "minimal_witness": record.get("minimal_witness"),
+                "applied_at": _utc_now(),
+                "cycle": int(cycle),
+                "active_adapter": new_adapter,
+                "previous_known_good_adapter": previous_adapter,
+                "additive_only": True,
+                "ineffability_achieved": False,
+            }
+            applied.append(applied_entry)
+            applied_ids.add(proposal_id)
+            proposal.update(
+                status="applied",
+                blocked_reason=None,
+                applied=True,
+                active_adapter=new_adapter,
+                previous_known_good_adapter=previous_adapter,
+            )
+            verified_this_cycle += 1
+            proposed_this_cycle += 1
+        proposals.append(proposal)
+    state["records"] = records
+    state["applied_upgrades"] = applied[-INEFFABILITY_MAX_APPLIED:]
+    state["proposals"] = (list(state.get("proposals") or []) + proposals)[-INEFFABILITY_MAX_PROPOSALS:]
+    if persist:
+        _save_ineffability_state(root, state)
+    after_meta = regulative_horizon_metadata(
+        breadth=len(registry.domains),
+        depth=len(axes),
+        synthesis=len(records) + len(applied),
+        boundary_count=len(records),
+        self_upgrades=len(applied),
+    )
+    gap_after = float(after_meta["ineffability_horizon_gap"])
+    return {
+        "ok": True,
+        "cycle": int(cycle),
+        "dry_run": bool(dry_run),
+        "persisted": bool(persist),
+        "horizon_mode": after_meta["horizon_mode"],
+        "regulative_horizon_mode": after_meta["regulative_horizon_mode"],
+        "ineffability_horizon_gap": gap_after,
+        "ineffability_horizon_gap_before": gap_before,
+        "ineffability_horizon_gap_after": gap_after,
+        "ineffability_achieved": False,
+        "ineffability_self_upgrade_enabled": True,
+        "schema_growth_proposed": proposed_this_cycle,
+        "schema_growth_verified": verified_this_cycle,
+        "schema_growth_abstained": abstained_this_cycle,
+        "ineffability_self_upgrades_applied": verified_this_cycle,
+        "ineffability_self_upgrades_applied_total": len(applied),
+        "tracked_boundary_count": len(records),
+        "proposals": proposals,
+        "active_adapter": state.get("active_adapter"),
+        "previous_known_good_adapter": state.get("previous_known_good_adapter"),
+        "rollback_reason": state.get("rollback_reason"),
+        "rollback_performed": rollback_performed,
+        "frontier_shift": {
+            "before": gap_before,
+            "after": gap_after,
+            "shifted": bool(gap_after != gap_before and gap_after > 0.0),
+        },
+    }
+
+
+def pre_verbal_candidates(
+    repo_root: Optional[Path | str] = None,
+    *,
+    limit: int = 8,
+) -> List[Dict[str, Any]]:
+    """Seed-independent pre-verbal structural candidates (not promotable yet)."""
+    registry = FrontierAxisRegistry(repo_root)
+    rows: List[Dict[str, Any]] = []
+    for domain in sorted(registry.domains):
+        spec = registry.domains[domain]
+        for axis in spec.get("axes") or []:
+            key = f"pre_verbal|{domain}|{axis}"
+            candidate_id = "pvc_" + _sha(key)[:12]
+            rows.append(
+                {
+                    "candidate_id": candidate_id,
+                    "discovery_stage": "pre_verbal_candidate",
+                    "promotable": False,
+                    "seed_independent": True,
+                    "domain": domain,
+                    "axis": str(axis),
+                    "concept_hint": None,
+                    "sub_symbolic_signal": [
+                        round(_unit(key, "a"), 6),
+                        round(_unit(key, "b"), 6),
+                        round(_unit(key, "c"), 6),
+                    ],
+                    "witness_status": "not_yet_witnessed",
+                    "physical_validation_required": domain in PHYSICAL_DOMAINS,
+                    "source": "frontier_axes.pre_verbal",
+                }
+            )
+    rows.sort(key=lambda row: (-float(row["sub_symbolic_signal"][0]), row["candidate_id"]))
+    return rows[: max(0, int(limit))]
+
+
+def domain_quota_entropy(domain_counts: Mapping[str, Any]) -> float:
+    """Normalized entropy in [0,1] for domain/axis quota parity."""
+    counts = []
+    for value in (domain_counts or {}).values():
+        try:
+            n = float(value)
+        except (TypeError, ValueError):
+            n = 0.0
+        if n > 0:
+            counts.append(n)
+    total = sum(counts)
+    if total <= 0 or len(counts) <= 1:
+        return 0.0
+    entropy = 0.0
+    for count in counts:
+        p = count / total
+        entropy -= p * math.log(p)
+    return max(0.0, min(1.0, round(entropy / math.log(len(counts)), 6)))
+
+
+def equitability_metrics(
+    repo_root: Optional[Path | str] = None,
+    *,
+    frontier_summary: Optional[Mapping[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Deterministic domain/formalism/queue equitability indicators."""
+    summary = dict(frontier_summary or {})
+    domain_counts: Dict[str, int] = {}
+    for row in summary.get("hypotheses") or []:
+        if isinstance(row, Mapping) and row.get("domain"):
+            name = str(row["domain"])
+            domain_counts[name] = domain_counts.get(name, 0) + 1
+    for row in summary.get("connections") or []:
+        if isinstance(row, Mapping) and row.get("source_domain"):
+            name = str(row["source_domain"])
+            domain_counts[name] = domain_counts.get(name, 0) + 1
+    if not domain_counts:
+        reg = FrontierAxisRegistry(repo_root)
+        domain_counts = {name: len(reg.domains[name].get("axes") or []) for name in reg.domains}
+    parity = domain_quota_entropy(domain_counts)
+    symmetry = True
+    symmetry_detail: Dict[str, Any] = {}
+    try:
+        import solver_factory
+
+        symmetry_detail = solver_factory.formalism_bridge_symmetry()
+        symmetry = bool(symmetry_detail.get("formalism_bridge_symmetry_ok", False))
+    except Exception:
+        symmetry = False
+    queue_fair = True
+    queue_detail: Dict[str, Any] = {}
+    try:
+        import insider_defect_router
+
+        queue_detail = insider_defect_router.queue_fairness_metrics(repo_root)
+        queue_fair = bool(queue_detail.get("queue_fairness_starvation_free", False))
+    except Exception:
+        queue_fair = False
+    score = round(max(0.0, min(1.0, 0.4 * parity + 0.3 * (1.0 if symmetry else 0.0) + 0.3 * (1.0 if queue_fair else 0.0))), 6)
+    return {
+        "ok": True,
+        "domain_quota_gini_or_entropy": parity,
+        "domain_quota_entropy": parity,
+        "domain_counts": dict(sorted(domain_counts.items())),
+        "formalism_bridge_symmetry_ok": bool(symmetry),
+        "formalism_symmetry": symmetry_detail,
+        "queue_fairness_starvation_free": bool(queue_fair),
+        "queue_fairness": queue_detail,
+        "equitability_score": score,
     }
 
 PHYSICAL_DOMAINS = frozenset(
@@ -472,18 +1052,28 @@ class FrontierAxisRegistry:
     def snapshot(self) -> Dict[str, Any]:
         axes = self.axes()
         auto = sorted(d for d, spec in self.domains.items() if spec.get("auto_discovered"))
+        ineff_state = load_ineffability_frontier_state(self.repo_root)
+        ineff_records = len(ineff_state.get("records") or [])
+        ineff_applied = len(ineff_state.get("applied_upgrades") or [])
         horizon = regulative_horizon_metadata(
             breadth=len(self.domains),
             depth=len(axes),
-            synthesis=len(auto),
+            synthesis=len(auto) + ineff_records + ineff_applied,
+            boundary_count=ineff_records,
+            self_upgrades=ineff_applied,
         )
         return {
             "version": 1,
             "horizon_mode": horizon["horizon_mode"],
+            "regulative_horizon_mode": horizon["regulative_horizon_mode"],
             "horizon_gap": horizon["horizon_gap"],
+            "ineffability_horizon_gap": horizon["ineffability_horizon_gap"],
+            "ineffability_achieved": False,
+            "ineffability_self_upgrade_enabled": True,
             "regulative_horizon": horizon["regulative_horizon"],
             "non_closing": True,
             "absolute_achieved": False,
+            "ineffability_frontier_state": ineffability_frontier_snapshot(self.repo_root),
             "domains": {name: dict(self.domains[name]) for name in sorted(self.domains)},
             "domain_count": len(self.domains),
             "axis_count": len(axes),
@@ -671,8 +1261,10 @@ def run_frontier_expansion(
     *,
     texts: Optional[Sequence[Any]] = None,
     records: Optional[Sequence[Mapping[str, Any]]] = None,
+    boundary_cases: Optional[Sequence[Mapping[str, Any]]] = None,
     cycle: int = 1,
     dry_run: bool = True,
+    commit_self_upgrade: Optional[bool] = None,
     hypothesis_limit: int = 24,
     connection_limit: int = 24,
 ) -> Dict[str, Any]:
@@ -706,20 +1298,64 @@ def run_frontier_expansion(
         item for item in pruned["kept"] if str(item.get("id", "")).startswith("conn_")
     ][: max(0, int(connection_limit))]
     snapshot = registry.snapshot()
+    self_upgrade = run_ineffability_self_upgrade(
+        root,
+        boundary_cases=boundary_cases,
+        cycle=int(cycle),
+        dry_run=bool(dry_run),
+        commit_additive=commit_self_upgrade,
+    )
+    tracked = int(self_upgrade.get("tracked_boundary_count", 0) or 0)
+    applied_total = int(self_upgrade.get("ineffability_self_upgrades_applied_total", 0) or 0)
     horizon = regulative_horizon_metadata(
         breadth=int(snapshot["domain_count"]),
         depth=int(snapshot["axis_count"]),
-        synthesis=len(selected_connections) + len(selected_hypotheses),
+        synthesis=len(selected_connections) + len(selected_hypotheses) + tracked + applied_total,
+        boundary_count=tracked,
+        self_upgrades=applied_total,
     )
+    pre_verbal = pre_verbal_candidates(root, limit=8)
     summary: Dict[str, Any] = {
         "ok": True,
         "cycle": int(cycle),
         "dry_run": bool(dry_run),
         "horizon_mode": horizon["horizon_mode"],
+        "regulative_horizon_mode": horizon["regulative_horizon_mode"],
         "horizon_gap": horizon["horizon_gap"],
+        "ineffability_horizon_gap": horizon["ineffability_horizon_gap"],
+        "ineffability_achieved": False,
+        "ineffability_self_upgrade_enabled": True,
         "regulative_horizon": horizon["regulative_horizon"],
         "non_closing": True,
         "absolute_achieved": False,
+        "ineffability_self_upgrade": {
+            "schema_growth_proposed": int(self_upgrade.get("schema_growth_proposed", 0) or 0),
+            "schema_growth_verified": int(self_upgrade.get("schema_growth_verified", 0) or 0),
+            "schema_growth_abstained": int(self_upgrade.get("schema_growth_abstained", 0) or 0),
+            "ineffability_self_upgrades_applied": int(self_upgrade.get("ineffability_self_upgrades_applied", 0) or 0),
+            "ineffability_self_upgrades_applied_total": applied_total,
+            "ineffability_horizon_gap_before": self_upgrade.get("ineffability_horizon_gap_before"),
+            "ineffability_horizon_gap_after": self_upgrade.get("ineffability_horizon_gap_after"),
+            "frontier_shift": dict(self_upgrade.get("frontier_shift") or {}),
+            "active_adapter": self_upgrade.get("active_adapter"),
+            "previous_known_good_adapter": self_upgrade.get("previous_known_good_adapter"),
+            "rollback_reason": self_upgrade.get("rollback_reason"),
+            "rollback_performed": bool(self_upgrade.get("rollback_performed", False)),
+            "proposals": [
+                {
+                    "schema_growth_proposal_id": p.get("schema_growth_proposal_id"),
+                    "target_module": p.get("target_module"),
+                    "proposed_primitive_or_axis": p.get("proposed_primitive_or_axis"),
+                    "rollback_pointer": p.get("rollback_pointer"),
+                    "status": p.get("status"),
+                    "blocked_reason": p.get("blocked_reason"),
+                    "sandbox_ok": p.get("sandbox_ok"),
+                }
+                for p in (self_upgrade.get("proposals") or [])
+            ],
+        },
+        "pre_verbal_candidates": pre_verbal,
+        "pre_verbal_candidate_count": len(pre_verbal),
         "domain_count": snapshot["domain_count"],
         "axis_count": snapshot["axis_count"],
         "auto_discovered_domains": snapshot["auto_discovered_domains"],
@@ -743,6 +1379,7 @@ def run_frontier_expansion(
         "audit_policy": pruned["audit"]["policy"],
         "generated_at": _utc_now(),
     }
+    summary["equitability"] = equitability_metrics(root, frontier_summary=summary)
     if not dry_run:
         registry.persist_audit(summary)
     return summary

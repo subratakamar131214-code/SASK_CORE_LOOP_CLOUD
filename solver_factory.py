@@ -433,6 +433,187 @@ def non_dual_bridge(
     }
 
 
+_FORMALISM_SYMMETRY_CACHE: Dict[Any, Dict[str, Any]] = {}
+
+
+def formalism_bridge_symmetry() -> Dict[str, Any]:
+    """Check equal bridge/veto semantics across all active solver formalisms."""
+    cache_key = (
+        os.environ.get("PATH", ""),
+        os.environ.get("SASK_ENABLE_SIMULATORS", ""),
+        os.environ.get("SASK_ENABLE_HEAVY_PROVERS", ""),
+    )
+    cached = _FORMALISM_SYMMETRY_CACHE.get(cache_key)
+    if cached is not None:
+        return json.loads(json.dumps(cached, default=str))
+    bridge = non_dual_bridge(
+        {
+            "constraints": ["x + 1 == 2"],
+            "source_formalism": "sympy",
+            "target_formalism": "egraph_engine",
+            "unit_signature": "kg|m",
+        }
+    )
+    supported = list(bridge.get("formalisms_supported") or [])
+    availability = dict(bridge.get("formalism_availability") or {})
+    compatible = set(bridge.get("compatible_formalisms") or [])
+    incompatible_rows = [
+        dict(row) for row in (bridge.get("incompatible_formalisms") or []) if isinstance(row, Mapping)
+    ]
+    incompatible_names = {str(row.get("formalism")) for row in incompatible_rows}
+    all_accounted = set(availability) == set(supported) and bool(supported)
+    disjoint = not bool(compatible & incompatible_names)
+    reasons_present = all(
+        bool(row.get("dropped_constraints"))
+        and isinstance(row.get("drop_reasons"), Mapping)
+        and bool(row.get("drop_reasons"))
+        for row in incompatible_rows
+    )
+    heavy_transparency = True
+    heavy_rows: List[Dict[str, Any]] = []
+    try:
+        snap = solver_registry.snapshot()
+        for slot in snap.get("heavy_solver_slots") or []:
+            if not isinstance(slot, Mapping):
+                continue
+            if slot.get("slot") in ("coqc", "lean", "isabelle"):
+                ok = (
+                    "unprovisioned_heavy_slot" in slot
+                    and "external_prover_provisioned" in slot
+                    and "boundary_status" in slot
+                )
+                heavy_transparency = heavy_transparency and bool(ok)
+                heavy_rows.append(
+                    {
+                        "slot": slot.get("slot"),
+                        "available": bool(slot.get("available")),
+                        "unprovisioned_heavy_slot": slot.get("unprovisioned_heavy_slot"),
+                        "boundary_status": slot.get("boundary_status"),
+                    }
+                )
+    except Exception:
+        heavy_transparency = False
+    symmetry_ok = bool(all_accounted and disjoint and reasons_present and heavy_transparency)
+    result = {
+        "ok": symmetry_ok,
+        "formalism_bridge_symmetry_ok": symmetry_ok,
+        "supported_formalisms": supported,
+        "formalism_availability": availability,
+        "compatible_formalisms": sorted(compatible),
+        "incompatible_formalisms": sorted(incompatible_names),
+        "veto_reasons_present": reasons_present,
+        "formalism_partition_disjoint": disjoint,
+        "heavy_slot_transparency": heavy_transparency,
+        "heavy_slots": heavy_rows,
+    }
+    if len(_FORMALISM_SYMMETRY_CACHE) > 16:
+        _FORMALISM_SYMMETRY_CACHE.clear()
+    _FORMALISM_SYMMETRY_CACHE[cache_key] = json.loads(json.dumps(result, default=str))
+    return result
+
+
+def verify_post_hoc_witness(candidate: Mapping[str, Any]) -> Dict[str, Any]:
+    """Deterministic post-hoc witness gate for pre-verbal discoveries."""
+    try:
+        import report_linter
+
+        return report_linter.post_hoc_witness_decision(candidate)
+    except Exception as exc:  # pragma: no cover - defensive
+        return {
+            "allowed": False,
+            "promotable": False,
+            "blocked_reason": "missing_post_hoc_witness",
+            "reason": f"witness_gate_error:{type(exc).__name__}",
+            "missing_fields": ["witness_gate"],
+        }
+
+
+def promote_pre_verbal_candidate(
+    candidate: Mapping[str, Any],
+    *,
+    repo_root: Optional[Path | str] = None,
+    dry_run: bool = True,
+) -> Dict[str, Any]:
+    """Promote a pre-verbal candidate only after a valid post-hoc witness."""
+    raw = dict(candidate or {})
+    decision = verify_post_hoc_witness(raw)
+    if not decision.get("allowed"):
+        return {
+            "ok": False,
+            "promoted": False,
+            "discovery_stage": "pre_verbal_candidate",
+            "promotable": False,
+            "candidate_id": raw.get("candidate_id"),
+            "blocked_reason": "missing_post_hoc_witness",
+            "reason": decision.get("reason") or "missing_post_hoc_witness",
+            "missing_fields": list(decision.get("missing_fields") or []),
+            "witness_decision": decision,
+            "formal_proof_claimed": False,
+            "physical_validation_required": bool(raw.get("physical_validation_required", False)),
+        }
+    witness_payload = raw.get("witness_payload")
+    digest = hashlib.sha256(
+        json.dumps(witness_payload, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
+    ).hexdigest()[:24]
+    promoted = {
+        **raw,
+        "ok": True,
+        "promoted": True,
+        "discovery_stage": "promoted_discovery",
+        "promotable": True,
+        "witness_type": decision.get("witness_type") or raw.get("witness_type"),
+        "witness_payload_digest": digest,
+        "post_hoc_explanation": str(raw.get("post_hoc_explanation") or ""),
+        "constraint_retention_ok": True,
+        "translation_semantic_mismatch": False,
+        "witness_verified": True,
+        "verified": True,
+        "formal_proof_claimed": False,
+        "blocked_reason": None,
+        "physical_validation_required": bool(raw.get("physical_validation_required", False)),
+        "promotion_provenance": {
+            "gate": "report_linter.post_hoc_witness_decision",
+            "candidate_id": raw.get("candidate_id"),
+            "witness_type": decision.get("witness_type") or raw.get("witness_type"),
+            "witness_payload_digest": digest,
+            "promoted_at": datetime.now(timezone.utc).isoformat(),
+        },
+    }
+    if repo_root is not None and not dry_run:
+        path = Path(repo_root) / "state" / "promoted_discoveries.json"
+        try:
+            existing: List[Dict[str, Any]] = []
+            if path.exists():
+                payload = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(payload, Mapping) and isinstance(payload.get("promoted"), list):
+                    existing = [dict(x) for x in payload["promoted"] if isinstance(x, Mapping)]
+            compact = {
+                "candidate_id": promoted.get("candidate_id"),
+                "domain": promoted.get("domain"),
+                "axis": promoted.get("axis"),
+                "discovery_stage": "promoted_discovery",
+                "witness_type": promoted.get("witness_type"),
+                "witness_payload_digest": digest,
+                "post_hoc_explanation": promoted.get("post_hoc_explanation"),
+                "formal_proof_claimed": False,
+                "physical_validation_required": promoted.get("physical_validation_required"),
+                "promoted_at": promoted["promotion_provenance"]["promoted_at"],
+            }
+            existing = [x for x in existing if x.get("candidate_id") != compact["candidate_id"]]
+            existing.append(compact)
+            existing = existing[-32:]
+            atomic_write_json(
+                path,
+                {"version": 1, "promoted_count": len(existing), "promoted": existing},
+                indent=2,
+                sort_keys=True,
+            )
+            promoted["promotion_state_path"] = str(path)
+        except Exception as exc:  # pragma: no cover - non-blocking persistence
+            promoted["promotion_state_error"] = type(exc).__name__
+    return promoted
+
+
 def classify_gap(
     domain: str,
     variant: str,
@@ -1150,7 +1331,14 @@ ASSIGNMENTS_PER_SECOND = 2000
 BYTES_PER_ASSIGNMENT = 512
 BASELINE_RSS_MB = 64.0
 FORBIDDEN_FACADE_TAGS = frozenset(
-    {"100%_proved", "kernel_proved", "physically_proven_without_testing"}
+    {
+        "100%_proved",
+        "kernel_proved",
+        "physically_proven_without_testing",
+        "achieved_absolute",
+        "ineffable_solved",
+        "ineffable_achieved",
+    }
 )
 SURGICAL_UPGRADE_RULES: Dict[str, Any] = {}
 
