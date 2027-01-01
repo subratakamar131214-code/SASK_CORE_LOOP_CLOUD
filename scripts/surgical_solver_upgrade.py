@@ -72,7 +72,7 @@ REQUIRED_SYMBOLS: Dict[str, Tuple[str, ...]] = {
     "translation_parity": ("run_parity_checks",),
     "seed_signal_tasks": ("run_seed",),
     "cycle_telemetry": ("compact_ledger", "ledger_invariants", "append_record"),
-    "insider_defect_router": ("canonical_fingerprint", "DefectRouter", "run_cycle", "observe_report_output"),
+    "insider_defect_router": ("canonical_fingerprint", "DefectRouter", "run_cycle", "observe_report_output", "escalate_boundary_case", "summarize_escalations"),
     "report_linter": ("lint_report", "filter_open_items", "assert_no_false_closure"),
     "frontier_axes": ("FrontierAxisRegistry", "domain_registry", "run_frontier_expansion", "stress_test_paradox"),
     "peak_compiler": ("PeakCompiler", "compile_peak_artifacts"),

@@ -576,13 +576,19 @@ def heavy_solver_slots() -> List[Dict[str, Any]]:
         canonical = str(spec["canonical_backend"])
         entry = get_backend(canonical) or {}
         binaries = [str(b) for b in spec.get("binaries") or []]
+        slot_available = bool(entry.get("available"))
         slots.append(
             {
                 "slot": str(spec["slot"]),
                 "canonical_backend": canonical,
                 "aliases": list(spec.get("aliases") or []),
                 "binaries": binaries,
-                "available": bool(entry.get("available")),
+                "available": slot_available,
+                "unprovisioned_heavy_slot": bool(not slot_available),
+                "external_prover_provisioned": slot_available,
+                "boundary_status": (
+                    "external_slot_handoff" if slot_available else "missing_backend"
+                ),
                 "allowlisted": True,
                 "provisioning_channel": "instabox_or_sidecar_only",
                 "ci_heavy_download_allowed": False,
@@ -858,6 +864,13 @@ def translate_obligation(
     )
 
 
+def non_dual_bridge(obligation: Mapping[str, Any], **kwargs: Any) -> Dict[str, Any]:
+    """Facade wrapper for the non-dual equivalence/quotient bridge."""
+    import solver_factory
+
+    return solver_factory.non_dual_bridge(obligation, **kwargs)
+
+
 def snapshot() -> Dict[str, Any]:
     entries = registry_entries()
     problems: Dict[str, List[str]] = {}
@@ -867,9 +880,39 @@ def snapshot() -> Dict[str, Any]:
             problems[str(entry.get("name"))] = issues
     covered = coverage_pairs()
     required = required_pairs()
+    frontier = domain_axis_registry()
+    try:
+        import frontier_axes
+
+        horizon = frontier_axes.regulative_horizon_metadata(
+            breadth=int(frontier.get("domain_count", 0) or 0),
+            depth=int(frontier.get("axis_count", 0) or 0),
+            synthesis=len(covered),
+        )
+    except Exception:
+        horizon = {
+            "horizon_mode": "regulative_absolute_asymptotic",
+            "horizon_gap": 0.000001,
+            "regulative_horizon": "never_reached_asymptotic_ceiling_no_closure",
+            "non_closing": True,
+            "absolute_achieved": False,
+        }
     return {
         "version": 1,
         "outcomes": list(OUTCOMES),
+        "horizon_mode": horizon["horizon_mode"],
+        "horizon_gap": horizon["horizon_gap"],
+        "regulative_horizon": horizon["regulative_horizon"],
+        "non_closing": True,
+        "absolute_achieved": False,
+        "non_dual_bridge_formalisms": [
+            "sympy",
+            "egraph_engine",
+            "z3-solver",
+            "python-sat",
+            "ortools",
+            "micro_solver",
+        ],
         "maturity_tiers": list(MATURITY_TIERS),
         "backends": entries,
         "available": available_backends(),
@@ -883,7 +926,7 @@ def snapshot() -> Dict[str, Any]:
         ),
         "heavy_slot_aliases": dict(HEAVY_SLOT_ALIASES),
         "simulator_env_flag": SIMULATOR_ENV_FLAG,
-        "frontier_axes": domain_axis_registry(),
+        "frontier_axes": frontier,
         "metadata_valid": not problems,
         "metadata_problems": problems,
         "domain_variant_coverage": {

@@ -22,6 +22,10 @@ a backend change could drop a constraint or change meaning.
 4. Carry `unit_signature`, `spec_drift`, and `physical_validation_required`.
 5. Route through `solver_factory.route_obligation` so the cross-translation hook applies.
 6. Use `solver_registry.translate_obligation` as the facade entry point.
+7. Use `solver_factory.non_dual_bridge` (facade `solver_registry.non_dual_bridge`)
+   to unify compatible constraints into equivalence/quotient classes. Record
+   `non_dual_bridge_id`, both formalism provenances, `unit_signature`, `spec_drift`,
+   and `translation_semantic_mismatch` vetoes; keep incompatible formalisms listed.
 
 ## Hard invariants
 

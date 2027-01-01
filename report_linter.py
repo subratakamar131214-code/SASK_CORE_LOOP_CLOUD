@@ -51,6 +51,29 @@ FORBIDDEN_CLOSURE_TAGS = (
     "physically_proven_without_testing",
     "100% proved",
     "100% proven",
+    "achieved_absolute",
+    "achieved absolute",
+    "absolute achieved",
+)
+BOUNDARY_OPEN_STATUSES = ("unrepresentable", "out_of_scope")
+_BOUNDARY_KINDS = (
+    "unrepresentable",
+    "out_of_scope",
+    "unrepresentable_boundary",
+    "out_of_scope_boundary",
+)
+_BOUNDARY_CLOSURE_WORDS = (
+    "cleared",
+    "closed",
+    "resolved",
+    "completed",
+    "proof complete",
+)
+_VERIFIED_EVIDENCE_WORDS = (
+    "verified_solver_evidence",
+    "translation_verified",
+    "verified solver evidence",
+    "verified translation evidence",
 )
 
 _ISO_TS = re.compile(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?")
@@ -100,6 +123,82 @@ def assert_no_false_closure(text: str) -> List[str]:
     """Return forbidden false-closure tags found in ``text``."""
     low = str(text or "").lower()
     return [tag for tag in FORBIDDEN_CLOSURE_TAGS if tag.lower() in low]
+
+
+def boundary_closure_decision(
+    item: Mapping[str, Any],
+    evidence: Optional[Mapping[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Reject clearing unrepresentable/out_of_scope without verified evidence."""
+    status = str(item.get("boundary_status") or item.get("status") or "").strip().lower()
+    kind = str(item.get("kind") or "").strip().lower()
+    requires_evidence = bool(
+        status in BOUNDARY_OPEN_STATUSES or kind in _BOUNDARY_KINDS
+    )
+    if not requires_evidence:
+        return {
+            "required": False,
+            "allowed": True,
+            "reason": "not_boundary_limited",
+            "evidence_required": False,
+        }
+    ev = dict(evidence) if isinstance(evidence, Mapping) else {}
+    if not ev:
+        return {
+            "required": True,
+            "allowed": False,
+            "reason": "unverified_boundary_closure_rejected",
+            "evidence_required": True,
+        }
+    verified = bool(
+        ev.get("verified_solver_evidence") is True
+        or ev.get("translation_verified") is True
+        or ev.get("verified") is True
+    )
+    mismatch = bool(
+        ev.get("translation_semantic_mismatch") is True
+        or ev.get("constraint_retention_ok") is False
+        or ev.get("dropped_constraints")
+        or ev.get("spec_drift") is True
+    )
+    abstained = bool(ev.get("abstained") is True)
+    if not verified or mismatch or abstained:
+        return {
+            "required": True,
+            "allowed": False,
+            "reason": (
+                "abstained_boundary_cannot_close"
+                if abstained
+                else "unverified_boundary_closure_rejected"
+            ),
+            "evidence_required": True,
+        }
+    return {
+        "required": True,
+        "allowed": True,
+        "reason": "verified_solver_or_translation_evidence",
+        "evidence_required": True,
+    }
+
+
+def unverified_boundary_closure_lines(text: str) -> List[Dict[str, str]]:
+    """Flag report lines that clear a boundary without verified evidence."""
+    issues: List[Dict[str, str]] = []
+    for line in str(text or "").splitlines():
+        low = _norm(line)
+        if not any(status in low for status in BOUNDARY_OPEN_STATUSES):
+            continue
+        if not any(word in low for word in _BOUNDARY_CLOSURE_WORDS):
+            continue
+        if any(word in low for word in _VERIFIED_EVIDENCE_WORDS):
+            continue
+        issues.append(
+            {
+                "line": line,
+                "reason": "unverified_boundary_closure_rejected",
+            }
+        )
+    return issues
 
 
 def _is_clock_noise(line: str) -> bool:
@@ -201,6 +300,7 @@ def lint_report(text: str) -> Dict[str, Any]:
         "caveats_preserved": caveats,
         "categories": categories,
         "false_closure_tags": assert_no_false_closure(text),
+        "boundary_closure_violations": unverified_boundary_closure_lines(text),
     }
 
 

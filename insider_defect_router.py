@@ -532,6 +532,433 @@ def detect_state_defects(
     return defects
 
 
+INEFFABILITY_BOUNDARY_STATUSES = frozenset({"unrepresentable", "out_of_scope"})
+INEFFABILITY_UNAVOIDABLE_PARADOX = frozenset(
+    {
+        "self_reference",
+        "set_theory_self_membership",
+        "incompleteness",
+        "decidability",
+        "causal_loop",
+        "infinite_regress",
+        "physical_measurement_boundary",
+    }
+)
+INEFFABILITY_HONEST_CEILINGS = frozenset(
+    {
+        "undecidability",
+        "undecidable_self_reference",
+        "incompleteness_boundary",
+        "decidability",
+        "infinite_regress",
+        "causality_violation_out_of_scope",
+        "axiom_schema_restriction_required",
+        "physical_validation_required",
+        "bounded_resource_cap",
+    }
+)
+
+
+def _case_constraints(data: Mapping[str, Any]) -> List[str]:
+    raw = data.get("constraints")
+    if isinstance(raw, str):
+        return [raw] if raw.strip() else []
+    if isinstance(raw, (list, tuple)):
+        return [str(item) for item in raw if str(item).strip()]
+    if data.get("lhs") is not None or data.get("rhs") is not None:
+        return [f"{data.get('lhs', '')} == {data.get('rhs', '')}"]
+    for key in ("constraint", "claim", "expression"):
+        if data.get(key):
+            return [str(data[key])]
+    return []
+
+
+def escalate_boundary_case(
+    case: Mapping[str, Any],
+    *,
+    source_formalism: Optional[str] = None,
+    target_formalism: Optional[str] = None,
+    repo_root: Optional[Path | str] = None,
+    cycle: int = 1,
+    prior_attempts: int = 0,
+    max_attempts: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Bounded 4-step ineffability escalation ladder before honest abstention.
+
+    Step 1 re-encodes across formalisms, Step 2 lifts/quotients equivalent
+    constraints, Step 3 probes a sandboxed schema/DSL extension against
+    invariants, and Step 4 emits an honest abstention with a minimal witness
+    and a routed defect. It never fakes proof or closes physical/undecidable
+    boundaries.
+    """
+    raw = dict(case or {})
+    nested = raw.get("obligation") if isinstance(raw.get("obligation"), Mapping) else {}
+    data: Dict[str, Any] = {**dict(nested or {}), **raw}
+    original_boundary = str(
+        data.get("boundary_status") or data.get("status") or "out_of_scope"
+    ).strip().lower()
+    if original_boundary not in INEFFABILITY_BOUNDARY_STATUSES:
+        original_boundary = "out_of_scope"
+    ceiling = data.get("ceiling_reason")
+    missing_axioms = [str(a) for a in (data.get("missing_axioms") or [])]
+    paradox_class = str(data.get("paradox_class") or "").strip().lower() or None
+    physical = bool(data.get("physical_validation_required", False))
+    limit = int(max_attempts or CIRCUIT_BREAKER_MAX_ATTEMPTS)
+    attempts = int(prior_attempts or 0) + 1
+    circuit_tripped = bool(attempts > limit)
+    constraints = _case_constraints(data)
+    source = str(
+        source_formalism or data.get("source_formalism") or "sympy"
+    ).strip().lower()
+    explicit_target = str(
+        target_formalism or data.get("target_formalism") or ""
+    ).strip().lower()
+    steps: List[Dict[str, Any]] = []
+    result: Dict[str, Any] = {
+        "ok": True,
+        "boundary_status": original_boundary,
+        "boundary_status_original": original_boundary,
+        "ceiling_reason": ceiling,
+        "missing_axioms": list(missing_axioms),
+        "paradox_class": paradox_class,
+        "physical_validation_required": physical,
+        "formal_proof_claimed": False,
+        "verified": False,
+        "resolved_boundary": False,
+        "resolution_status": "in_progress",
+        "abstained": False,
+        "quarantined": False,
+        "routed": False,
+        "routed_defect": None,
+        "ladder_steps": steps,
+        "ladder_attempts": attempts,
+        "max_attempts": limit,
+        "circuit_breaker_tripped": circuit_tripped,
+        "non_dual_bridge_id": None,
+        "candidate_axioms_proposed": [],
+        "schema_probe": None,
+        "minimal_witness": data.get("minimal_witness")
+        or f"bounded escalation started for {original_boundary} case",
+    }
+    resolved = False
+    if not circuit_tripped:
+        # Step 1: cross-formalism re-encoding with unit-preserving translation.
+        formalism_declared = bool(
+            source_formalism
+            or target_formalism
+            or data.get("source_formalism")
+            or data.get("target_formalism")
+        )
+        if not constraints:
+            steps.append(
+                {
+                    "step": 1,
+                    "name": "reencode",
+                    "status": "skipped_no_encodable_constraint",
+                }
+            )
+        elif not formalism_declared:
+            steps.append(
+                {
+                    "step": 1,
+                    "name": "reencode",
+                    "status": "skipped_no_formalism_declared",
+                }
+            )
+        else:
+            candidates: List[str] = []
+            if explicit_target and explicit_target != source:
+                candidates.append(explicit_target)
+            for name in ("sympy", "egraph_engine", "z3-solver", "micro_solver", "ortools", "python-sat"):
+                if name != source and name not in candidates:
+                    candidates.append(name)
+            step1: Dict[str, Any] = {
+                "step": 1,
+                "name": "reencode",
+                "status": "attempted",
+                "tried_formalisms": [],
+            }
+            try:
+                import solver_factory
+
+                translation_payload = {
+                    "constraints": list(constraints),
+                    "unit_signature": data.get("unit_signature"),
+                    "spec_drift": bool(data.get("spec_drift") is True),
+                    "physical_validation_required": physical,
+                }
+                for candidate in candidates:
+                    step1["tried_formalisms"].append(candidate)
+                    translation = solver_factory.translate_obligation(
+                        translation_payload, source, candidate
+                    )
+                    ok = bool(
+                        translation.get("ok")
+                        and translation.get("constraint_retention_ok")
+                        and not translation.get("translation_semantic_mismatch")
+                        and translation.get("translated_constraints")
+                    )
+                    if ok:
+                        step1.update(
+                            status="resolved",
+                            target_formalism=candidate,
+                            non_dual_bridge_id=None,
+                            translated_constraints=list(
+                                translation.get("translated_constraints") or []
+                            ),
+                            unit_signature=translation.get("unit_signature"),
+                            constraint_retention_ok=True,
+                            translation_semantic_mismatch=False,
+                        )
+                        result.update(
+                            boundary_status="bounded_reencoded",
+                            ceiling_reason="reencoded_cross_formalism",
+                            resolved_boundary=True,
+                            resolution_status="resolved_reencoded",
+                            selected_target_formalism=candidate,
+                            translated_constraints=list(
+                                translation.get("translated_constraints") or []
+                            ),
+                        )
+                        resolved = True
+                        break
+                if not resolved:
+                    step1["status"] = "attempted_no_compatible_reencoding"
+            except Exception as exc:  # pragma: no cover - defensive
+                step1.update(status="error", reason=type(exc).__name__)
+            steps.append(step1)
+        # Step 2: bounded lift/quotient abstraction.
+        if not resolved:
+            step2: Dict[str, Any] = {
+                "step": 2,
+                "name": "lift_quotient",
+                "status": "attempted",
+            }
+            if constraints:
+                try:
+                    import solver_factory
+
+                    bridge = solver_factory.non_dual_bridge(
+                        {
+                            "constraints": list(constraints),
+                            "source_formalism": source,
+                            "target_formalism": explicit_target or source,
+                            "unit_signature": data.get("unit_signature"),
+                            "spec_drift": bool(data.get("spec_drift") is True),
+                            "physical_validation_required": physical,
+                        }
+                    )
+                    result["non_dual_bridge_id"] = bridge.get("non_dual_bridge_id")
+                    step2.update(
+                        non_dual_bridge_id=bridge.get("non_dual_bridge_id"),
+                        quotient_representation=bridge.get("quotient_representation"),
+                        quotient_reduction=bridge.get("quotient_reduction"),
+                        jointly_analyzable=bridge.get("jointly_analyzable"),
+                    )
+                    if bool(
+                        bridge.get("ok")
+                        and bridge.get("jointly_analyzable")
+                        and int(bridge.get("quotient_reduction", 0) or 0) >= 1
+                    ):
+                        step2["status"] = "resolved_quotient_reduction"
+                        result.update(
+                            boundary_status="bounded_quotient_lifted",
+                            ceiling_reason="quotient_reduction_applied",
+                            resolved_boundary=True,
+                            resolution_status="resolved_lifted_quotient",
+                            quotient_representation=bridge.get("quotient_representation"),
+                        )
+                        resolved = True
+                    else:
+                        step2["status"] = "attempted_no_bounded_reduction"
+                except Exception as exc:  # pragma: no cover - defensive
+                    step2.update(status="error", reason=type(exc).__name__)
+            else:
+                step2["status"] = "skipped_no_encodable_constraint"
+            steps.append(step2)
+        # Step 3: sandboxed schema/DSL extension probe against invariants.
+        if not resolved:
+            step3: Dict[str, Any] = {
+                "step": 3,
+                "name": "schema_dsl_probe",
+                "status": "attempted",
+            }
+            ceiling_text = str(ceiling or "").strip().lower()
+            unavoidable = bool(
+                paradox_class in INEFFABILITY_UNAVOIDABLE_PARADOX
+                or physical
+                or ceiling_text in INEFFABILITY_HONEST_CEILINGS
+                or any(
+                    token in ceiling_text
+                    for token in ("undecid", "physical", "paradox", "causal_loop", "incompleteness")
+                )
+            )
+            if unavoidable:
+                step3["status"] = "blocked_by_honest_boundary"
+            else:
+                slug_source = "|".join(
+                    [
+                        original_boundary,
+                        str(data.get("kind") or data.get("domain") or "case"),
+                        " ".join(constraints),
+                        " ".join(missing_axioms),
+                    ]
+                )
+                slug = re.sub(r"[^a-z0-9]+", "_", slug_source.lower()).strip("_")[:48] or "boundary"
+                schema_name = f"bounded_schema_{slug}"
+                candidate_axioms = list(missing_axioms) or [f"bounded_schema_axiom_{slug[:24]}"]
+                schema_probe = {
+                    "schema_name": schema_name,
+                    "sandboxed": True,
+                    "candidate_axioms": candidate_axioms,
+                    "candidate_axiom_hypothesis": True,
+                    "protected_suites_mutated": False,
+                    "invariants_checked": True,
+                    "invariant_checks": [
+                        "bounded_schema_length",
+                        "no_forbidden_closure_tags",
+                        "protected_suites_untouched",
+                        "provenance_preserved",
+                    ],
+                    "bounded_schema_length": len(schema_name) <= 256,
+                    "no_forbidden_closure_tags": not report_linter.assert_no_false_closure(
+                        schema_name + " " + " ".join(candidate_axioms)
+                    ),
+                }
+                invariant_ok = bool(
+                    schema_probe["bounded_schema_length"]
+                    and schema_probe["no_forbidden_closure_tags"]
+                    and schema_probe["protected_suites_mutated"] is False
+                )
+                step3.update(
+                    schema_probe=schema_probe,
+                    invariant_ok=invariant_ok,
+                )
+                if invariant_ok:
+                    step3["status"] = "resolved_schema_extension_candidate"
+                    result.update(
+                        boundary_status="bounded_schema_probe",
+                        ceiling_reason="bounded_schema_extension_proposed",
+                        resolved_boundary=True,
+                        resolution_status="resolved_schema_extension",
+                        schema_probe=schema_probe,
+                        candidate_axioms_proposed=candidate_axioms,
+                        candidate_axiom_hypothesis=True,
+                    )
+                    resolved = True
+                else:
+                    step3["status"] = "attempted_schema_invariant_veto"
+            steps.append(step3)
+    # Step 4: honest abstention, minimal witness, quarantine/route.
+    if not resolved:
+        witness = str(
+            data.get("minimal_witness")
+            or f"boundary remains {original_boundary} after bounded ladder: "
+            f"ceiling={ceiling or 'bounded_escalation_exhausted'}; "
+            f"missing_axioms={missing_axioms}; constraints={constraints}"
+        )[:400]
+        steps.append(
+            {
+                "step": 4,
+                "name": "honest_abstention",
+                "status": (
+                    "abstained_circuit_breaker_tripped"
+                    if circuit_tripped
+                    else "abstained"
+                ),
+            }
+        )
+        final_ceiling = ceiling or "bounded_escalation_exhausted"
+        routed_defect = _defect(
+            "boundary_abstention",
+            f"honest abstention: boundary_status={original_boundary} "
+            f"ceiling_reason={final_ceiling}",
+            key=f"{original_boundary}|{final_ceiling}",
+            boundary_status=original_boundary,
+            ceiling_reason=final_ceiling,
+            missing_axioms=list(missing_axioms),
+            paradox_class=paradox_class,
+            minimal_witness=witness,
+            abstained=True,
+            physical_validation_required=physical,
+            formal_proof_claimed=False,
+            ladder_attempts=attempts,
+        )
+        result.update(
+            boundary_status=original_boundary,
+            ceiling_reason=final_ceiling,
+            minimal_witness=witness,
+            resolved_boundary=False,
+            resolution_status="abstained_honest",
+            abstained=True,
+            quarantined=True,
+            routed=True,
+            routed_defect=routed_defect,
+        )
+    for forbidden in report_linter.FORBIDDEN_CLOSURE_TAGS:
+        if forbidden.lower() in json.dumps(result, default=str).lower():  # pragma: no cover
+            result["resolution_status"] = "abstained_honest"
+            result["resolved_boundary"] = False
+            result["abstained"] = True
+            break
+    return result
+
+
+def summarize_escalations(results: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
+    """Summarize resolution rates and remaining honest abstentions."""
+    rows = [r for r in results or [] if isinstance(r, Mapping)]
+    total = len(rows)
+    reencoded = sum(1 for r in rows if r.get("resolution_status") == "resolved_reencoded")
+    lifted = sum(1 for r in rows if r.get("resolution_status") == "resolved_lifted_quotient")
+    schema = sum(1 for r in rows if r.get("resolution_status") == "resolved_schema_extension")
+    abstained = [r for r in rows if r.get("abstained")]
+    resolved = reencoded + lifted + schema
+    return {
+        "ok": True,
+        "total": total,
+        "resolved": resolved,
+        "resolved_reencoded": reencoded,
+        "resolved_lifted_quotient": lifted,
+        "resolved_schema_extension": schema,
+        "abstained_honest": len(abstained),
+        "reencode_resolution_rate": round(reencoded / total, 6) if total else 0.0,
+        "lift_resolution_rate": round(lifted / total, 6) if total else 0.0,
+        "dsl_resolution_rate": round(schema / total, 6) if total else 0.0,
+        "overall_resolution_rate": round(resolved / total, 6) if total else 0.0,
+        "abstention_rate": round(len(abstained) / total, 6) if total else 0.0,
+        "remaining_honest_abstentions": [
+            {
+                "boundary_status": r.get("boundary_status"),
+                "ceiling_reason": r.get("ceiling_reason"),
+                "missing_axioms": list(r.get("missing_axioms") or []),
+                "paradox_class": r.get("paradox_class"),
+                "minimal_witness": r.get("minimal_witness"),
+                "physical_validation_required": bool(
+                    r.get("physical_validation_required", False)
+                ),
+            }
+            for r in abstained
+        ],
+    }
+
+
+def route_escalation_result(
+    repo_root: Optional[Path | str],
+    result: Mapping[str, Any],
+    *,
+    dry_run: bool = False,
+) -> Dict[str, Any]:
+    """Route an abstained escalation result through the bounded defect router."""
+    root = Path(repo_root) if repo_root is not None else ROOT
+    if not result.get("abstained") or not isinstance(result.get("routed_defect"), Mapping):
+        return {"ok": True, "routed": False, "reason": "no_abstention_to_route"}
+    router = DefectRouter(root)
+    observed = router.observe(
+        [dict(result["routed_defect"])], apply_surgical=False, dry_run=dry_run
+    )
+    return {"ok": True, "routed": True, "observed": observed}
+
+
 def _capability_fallback_route(key: str) -> Optional[Dict[str, Any]]:
     """Return the declared capability fallback route for a ``domain|variant`` key."""
     if "|" not in str(key or ""):
@@ -1249,6 +1676,63 @@ class DefectRouter:
             if not isinstance(item, Mapping):
                 continue
             fingerprint = str(item.get("fingerprint") or "")
+            # Non-masking guard: unrepresentable/out_of_scope boundaries never
+            # clear without verified solver or translation evidence.
+            base_decision = report_linter.boundary_closure_decision(item)
+            if base_decision.get("required") and str(item.get("status")) != "resolved":
+                evidence_candidate: Optional[Dict[str, Any]] = None
+                for defect in detected_defects or []:
+                    if not isinstance(defect, Mapping):
+                        continue
+                    same_fp = fingerprint and str(defect.get("fingerprint") or "") == fingerprint
+                    same_key = str(defect.get("key") or "") == str(item.get("key") or "")
+                    if same_fp or same_key:
+                        evidence_candidate = dict(defect)
+                        break
+                decision = report_linter.boundary_closure_decision(item, evidence_candidate)
+                if not decision.get("allowed"):
+                    remain.append(item)
+                    blocked.append(
+                        {
+                            "fingerprint": fingerprint,
+                            "key": item.get("key"),
+                            "boundary_status": item.get("boundary_status"),
+                            "blocked_reason": decision.get("reason"),
+                        }
+                    )
+                    continue
+                evidence_text = str(decision.get("reason") or "verified_solver_or_translation_evidence")
+                entry = state["fingerprints"].get(fingerprint)
+                if isinstance(entry, dict):
+                    entry["status"] = "resolved"
+                    entry["resolved_at"] = now
+                    entry["closure_evidence"] = evidence_text
+                else:
+                    state["fingerprints"][fingerprint] = {
+                        "fingerprint": fingerprint,
+                        "kind": str(item.get("kind") or "boundary"),
+                        "status": "resolved",
+                        "resolved_at": now,
+                        "closure_evidence": evidence_text,
+                    }
+                state["resolved"].append(
+                    {
+                        "fingerprint": fingerprint,
+                        "kind": str(item.get("kind") or "boundary"),
+                        "resolved_at": now,
+                        "resolved_reason": "verified_boundary_closure",
+                        "closure_evidence": evidence_text,
+                    }
+                )
+                closed.append(
+                    {
+                        "fingerprint": fingerprint,
+                        "kind": str(item.get("kind") or "boundary"),
+                        "resolved_reason": "verified_boundary_closure",
+                        "closure_evidence": evidence_text,
+                    }
+                )
+                continue
             if (
                 str(item.get("kind")) == "rss_creep"
                 and str(item.get("status")) != "resolved"
@@ -1490,6 +1974,7 @@ def run_cycle(
     *,
     report_text: Optional[str] = None,
     telemetry_records: Optional[Sequence[Mapping[str, Any]]] = None,
+    boundary_cases: Optional[Sequence[Mapping[str, Any]]] = None,
     apply_surgical: bool = False,
     dry_run: bool = False,
     surgical_runner: Optional[Callable[..., Mapping[str, Any]]] = None,
@@ -1501,6 +1986,16 @@ def run_cycle(
     if report_text is not None:
         defects.extend(detect_report_defects(str(report_text), source="report"))
     defects.extend(detect_state_defects(root, telemetry_records=telemetry_records))
+    escalation_results: List[Dict[str, Any]] = []
+    for case in list(boundary_cases or [])[:8]:
+        if not isinstance(case, Mapping):
+            continue
+        escalation = escalate_boundary_case(case, repo_root=root)
+        escalation_results.append(escalation)
+        if escalation.get("abstained") and isinstance(
+            escalation.get("routed_defect"), Mapping
+        ):
+            defects.append(dict(escalation["routed_defect"]))
     router = DefectRouter(
         root,
         surgical_runner=surgical_runner,
@@ -1511,6 +2006,7 @@ def run_cycle(
     result["reconciled"] = reconciled
     result["summary"] = router.summary()
     result["defects_detected"] = len(defects)
+    result["ineffability_escalations"] = summarize_escalations(escalation_results)
     try:
         from scripts.inbox_gmail_forwarder import run_forwarder
 

@@ -26,6 +26,38 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 ROOT = Path(__file__).resolve().parent
 AUDIT_RELATIVE = Path("state") / "frontier_axis_audit.json"
 MAX_AUTO_DISCOVERED = 64
+HORIZON_MODE = "regulative_absolute_asymptotic"
+REGULATIVE_HORIZON_NOTE = "never_reached_asymptotic_ceiling_no_closure"
+REGULATIVE_FORBIDDEN_TAGS = (
+    "achieved absolute",
+    "achieved_absolute",
+    "absolute achieved",
+    "100%_proved",
+    "kernel_proved",
+    "physically_proven_without_testing",
+)
+
+
+def regulative_horizon_metadata(
+    breadth: int = 0,
+    depth: int = 0,
+    synthesis: int = 0,
+) -> Dict[str, Any]:
+    """Return a deterministic, non-closing regulative-horizon gap metric.
+
+    The gap is always strictly positive for finite breadth/depth/synthesis, so
+    no artifact can claim the absolute horizon was reached.
+    """
+    denominator = 1.0 + max(0, int(breadth)) + max(0, int(depth)) + max(0, int(synthesis))
+    gap = round(1.0 / denominator, 6)
+    return {
+        "horizon_mode": HORIZON_MODE,
+        "horizon_gap": gap if gap > 0 else 0.000001,
+        "regulative_horizon": REGULATIVE_HORIZON_NOTE,
+        "non_closing": True,
+        "absolute_achieved": False,
+        "forbidden_closure_tags": list(REGULATIVE_FORBIDDEN_TAGS),
+    }
 
 PHYSICAL_DOMAINS = frozenset(
     {
@@ -440,8 +472,18 @@ class FrontierAxisRegistry:
     def snapshot(self) -> Dict[str, Any]:
         axes = self.axes()
         auto = sorted(d for d, spec in self.domains.items() if spec.get("auto_discovered"))
+        horizon = regulative_horizon_metadata(
+            breadth=len(self.domains),
+            depth=len(axes),
+            synthesis=len(auto),
+        )
         return {
             "version": 1,
+            "horizon_mode": horizon["horizon_mode"],
+            "horizon_gap": horizon["horizon_gap"],
+            "regulative_horizon": horizon["regulative_horizon"],
+            "non_closing": True,
+            "absolute_achieved": False,
             "domains": {name: dict(self.domains[name]) for name in sorted(self.domains)},
             "domain_count": len(self.domains),
             "axis_count": len(axes),
@@ -664,10 +706,20 @@ def run_frontier_expansion(
         item for item in pruned["kept"] if str(item.get("id", "")).startswith("conn_")
     ][: max(0, int(connection_limit))]
     snapshot = registry.snapshot()
+    horizon = regulative_horizon_metadata(
+        breadth=int(snapshot["domain_count"]),
+        depth=int(snapshot["axis_count"]),
+        synthesis=len(selected_connections) + len(selected_hypotheses),
+    )
     summary: Dict[str, Any] = {
         "ok": True,
         "cycle": int(cycle),
         "dry_run": bool(dry_run),
+        "horizon_mode": horizon["horizon_mode"],
+        "horizon_gap": horizon["horizon_gap"],
+        "regulative_horizon": horizon["regulative_horizon"],
+        "non_closing": True,
+        "absolute_achieved": False,
         "domain_count": snapshot["domain_count"],
         "axis_count": snapshot["axis_count"],
         "auto_discovered_domains": snapshot["auto_discovered_domains"],

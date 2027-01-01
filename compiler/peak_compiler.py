@@ -29,7 +29,27 @@ from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 SOURCE_MODES = ("wish", "fiction", "friction")
+HORIZON_MODE = "regulative_absolute_asymptotic"
 FORBIDDEN_CLOSURE_TAGS = ("100%_proved", "kernel_proved", "physically_proven_without_testing")
+REGULATIVE_FORBIDDEN_TAGS = FORBIDDEN_CLOSURE_TAGS + ("achieved_absolute", "achieved absolute")
+
+
+def _regulative_horizon(breadth: int, depth: int, synthesis: int) -> Dict[str, Any]:
+    """Non-closing regulative-horizon metadata; gap stays strictly positive."""
+    try:
+        import frontier_axes
+
+        return frontier_axes.regulative_horizon_metadata(breadth, depth, synthesis)
+    except Exception:
+        denominator = 1.0 + max(0, int(breadth)) + max(0, int(depth)) + max(0, int(synthesis))
+        return {
+            "horizon_mode": HORIZON_MODE,
+            "horizon_gap": max(0.000001, round(1.0 / denominator, 6)),
+            "regulative_horizon": "never_reached_asymptotic_ceiling_no_closure",
+            "non_closing": True,
+            "absolute_achieved": False,
+            "forbidden_closure_tags": list(REGULATIVE_FORBIDDEN_TAGS),
+        }
 PHYSICAL_MARKERS = (
     "hardware",
     "device",
@@ -690,6 +710,9 @@ class PeakCompiler:
             boundary = plan.get("boundary_or_no_go") if isinstance(plan.get("boundary_or_no_go"), Mapping) else {}
             proxy = plan.get("realizable_proxy") if isinstance(plan.get("realizable_proxy"), Mapping) else {}
             base_signature = _sha({"concept": _normalise(concept), "cycle": int(cycle), "seed": int(seed)})[:12]
+            pair_id = "ndpair_" + _sha(
+                {"concept": _normalise(concept), "cycle": int(cycle), "seed": int(seed)}
+            )[:12]
             for mode in modes:
                 templates = _TEMPLATES.get(mode, _TEMPLATES["wish"])
                 template = templates[int(_unit(base_signature, mode) * 1_000_000) % len(templates)]
@@ -767,6 +790,21 @@ class PeakCompiler:
                     "horizon_reframings": reframings,
                     "merged_lineage": merged_lineage,
                     "provenance_hash": signature,
+                    "non_dual_tension_pair": {
+                        "pair_id": pair_id,
+                        "concept_key": _normalise(concept),
+                        "source_mode": mode,
+                        "partner_mode": {
+                            "wish": "friction",
+                            "fiction": "friction",
+                            "friction": "wish",
+                        }.get(mode),
+                        "paired_modes": list(modes),
+                        "tension_axis": "nearest_feasible_variant_vs_nearest_realizable_alternative",
+                        "unified_intermediate": "nearest_realizable_variant",
+                        "resolved_without_closure": True,
+                        "formal_proof_claimed": False,
+                    },
                     "connectivity_links": [],
                     "pruned_candidates_count": 0,
                     "nearest_realizable_variant": nearest,
@@ -888,10 +926,30 @@ class PeakCompiler:
         top_transcendence = max(
             (float(a["transcendence_score"]) for a in unique), default=0.0
         )
+        link_count = sum(len(a.get("connectivity_links") or []) for a in unique)
+        horizon = _regulative_horizon(
+            breadth=profile["horizon_count"] + profile["catalog_axis_count"],
+            depth=profile["depth_hops"],
+            synthesis=len(unique) + link_count,
+        )
+        non_dual_pairs = sorted(
+            {
+                str((a.get("non_dual_tension_pair") or {}).get("pair_id"))
+                for a in unique
+                if a.get("non_dual_tension_pair")
+            }
+        )
         return {
             "ok": True,
             "engine": "peak_compiler",
             "version": 2,
+            "horizon_mode": horizon["horizon_mode"],
+            "horizon_gap": horizon["horizon_gap"],
+            "regulative_horizon": horizon["regulative_horizon"],
+            "non_closing": True,
+            "absolute_achieved": False,
+            "non_dual_pair_count": len(non_dual_pairs),
+            "non_dual_pair_ids": non_dual_pairs,
             "cycle": int(cycle),
             "seed": int(seed),
             "seed_count": len(seeds),
@@ -917,6 +975,12 @@ class PeakCompiler:
                 "working_set_cap": cap,
             },
             "transcendental": {
+                "horizon_mode": horizon["horizon_mode"],
+                "horizon_gap": horizon["horizon_gap"],
+                "regulative_horizon": horizon["regulative_horizon"],
+                "non_closing": True,
+                "absolute_achieved": False,
+                "non_dual_pair_count": len(non_dual_pairs),
                 "horizon_count": profile["horizon_count"],
                 "breadth": profile["breadth"],
                 "catalog_axis_count": profile["catalog_axis_count"],

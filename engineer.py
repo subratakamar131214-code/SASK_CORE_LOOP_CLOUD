@@ -1556,6 +1556,18 @@ class EngineeringEngine:
         metrics["compiler_math_axis_leak"] = bool(
             transcendental.get("math_or_logic_axes_present", False)
         )
+        metrics["compiler_non_dual_pairs"] = int(
+            transcendental.get("non_dual_pair_count", 0) or 0
+        )
+        horizon_source = peak_summary or frontier_summary or {}
+        metrics["horizon_mode"] = str(
+            horizon_source.get("horizon_mode") or "regulative_absolute_asymptotic"
+        )
+        metrics["horizon_gap"] = float(
+            horizon_source.get("horizon_gap", 0.0) or 0.0
+        )
+        metrics["regulative_absolute_achieved"] = False
+        metrics["regulative_non_closing"] = True
 
         # 1. Wish funnel expansion (stage 1 specs, dedup gate) via wish_engine.
         try:

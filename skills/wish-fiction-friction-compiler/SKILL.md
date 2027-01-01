@@ -20,7 +20,10 @@ artifact with the nearest bounded realizable variant and honest boundaries.
 2. Call `compiler.peak_compiler.compile_peak_artifacts(...)`.
 3. For live cycles pass `use_archive=True` and `persist_archive=not dry_run`.
 4. Read `transcendental` metrics: breadth, emergent axes, depth hops, reframings,
-   merge lineage, connectivity links, and scope isolation.
+   merge lineage, connectivity links, scope isolation, `horizon_mode`
+   (`regulative_absolute_asymptotic`), and non-closing `horizon_gap`.
+   Each artifact also carries a `non_dual_tension_pair` linking wish/friction
+   modes without claiming closure.
 5. Compile each reframing to its nearest bounded, falsifiable proxy.
 6. Route compiler disagreements through `insider_defect_router.route_compiler_disagreements`.
 

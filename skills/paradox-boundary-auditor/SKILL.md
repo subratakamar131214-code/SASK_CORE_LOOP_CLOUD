@@ -22,6 +22,11 @@ physical measurement limits, resource caps, or out-of-scope conditions.
 4. Keep `resolved: false` unless a real proof or measurement exists.
 5. Route report output through `report_linter` and `insider_defect_router`.
 6. Tag physical/boundary cases with `physical_validation_required: true` when applicable.
+7. For `unrepresentable` or `out_of_scope`, run the bounded 4-step ladder in
+   `insider_defect_router.escalate_boundary_case`: re-encode, lift/quotient,
+   sandboxed schema/DSL probe, then honest abstention with minimal witness and
+   routing. Never clear a boundary without verified solver/translation evidence;
+   `report_linter.boundary_closure_decision` rejects unverified closure.
 
 ## Hard invariants
 

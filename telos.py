@@ -1933,6 +1933,24 @@ def frontier_axis_snapshot(root: Union[str, Path, None] = None) -> Dict[str, Any
     return frontier_axes.domain_registry(root)
 
 
+def regulative_horizon_snapshot(root: Union[str, Path, None] = None) -> Dict[str, Any]:
+    """Return non-closing regulative-absolute horizon metadata (never reached)."""
+    snap = frontier_axis_snapshot(root)
+    return {
+        "horizon_mode": snap.get("horizon_mode"),
+        "horizon_gap": snap.get("horizon_gap"),
+        "regulative_horizon": snap.get("regulative_horizon"),
+        "non_closing": True,
+        "absolute_achieved": False,
+        "forbidden_closure_tags": [
+            "100%_proved",
+            "kernel_proved",
+            "physically_proven_without_testing",
+            "achieved_absolute",
+        ],
+    }
+
+
 def generate_peak_artifacts(
     concepts: Optional[List[str]] = None,
     *,

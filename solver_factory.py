@@ -85,6 +85,17 @@ _FORMALISM_BACKENDS: Dict[str, str] = {
     "ortools": "ortools",
     "micro_solver": "micro_solver",
 }
+NON_DUAL_BRIDGE_FORMALISMS: Tuple[str, ...] = TRANSLATION_FORMALISMS
+
+
+def _canonical_constraint_text(text: Any) -> str:
+    """Deterministic canonical form used as an equivalence-class key."""
+    raw = re.sub(r"\s+", " ", str(text or "").strip())
+    raw = raw.replace("==", "=").replace("&&", " and ").replace("||", " or ")
+    raw = re.sub(r"(?<![=!<>])!(?!=)", " not ", raw)
+    raw = re.sub(r"\s*([=!<>+\-*/^(),])\s*", r"\1", raw)
+    raw = re.sub(r"\s+", " ", raw).strip()
+    return raw
 _NONLINEAR_TOKEN = re.compile(
     r"(\*\*|\^|\bsin\s*\(|\bcos\s*\(|\btan\s*\(|\bexp\s*\(|\blog\s*\(|\bforall\b|\bexists\b|\bintegral\b|\blimit\b)",
     re.IGNORECASE,
@@ -225,6 +236,200 @@ def translate_obligation(
         "ceiling_reason": ceiling_reason,
         "physical_validation_required": bool(data.get("physical_validation_required", False)),
         "verified": False,
+    }
+
+
+def non_dual_bridge(
+    obligation: Mapping[str, Any],
+    *,
+    source_formalism: Optional[str] = None,
+    target_formalism: Optional[str] = None,
+    registry_snapshot: Optional[Mapping[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Non-dual engineering bridge across compatible solver formalisms.
+
+    Unifies constraints into deterministic equivalence/quotient classes while
+    keeping distinct source/target formalism provenance, unit signatures, spec
+    drift, and translation-semantic mismatch vetoes. It never claims proof.
+    """
+    data = dict(obligation or {})
+    source = str(
+        source_formalism or data.get("source_formalism") or "sympy"
+    ).strip().lower()
+    target = str(
+        target_formalism or data.get("target_formalism") or source
+    ).strip().lower()
+    raw_constraints = data.get("constraints")
+    if raw_constraints is None:
+        raw_constraints = []
+        if data.get("lhs") is not None or data.get("rhs") is not None:
+            raw_constraints = [f"{data.get('lhs', '')} == {data.get('rhs', '')}"]
+    elif isinstance(raw_constraints, str):
+        raw_constraints = [raw_constraints]
+    else:
+        raw_constraints = [str(c) for c in raw_constraints]
+    unit_signature = str(data.get("unit_signature") or "dimensionless")
+    spec_drift = bool(data.get("spec_drift") is True)
+    fallback_snapshot = registry_snapshot
+    if fallback_snapshot is None:
+        try:
+            fallback_snapshot = {"available": solver_registry.available_backends()}
+        except Exception:
+            fallback_snapshot = {"available": []}
+    classes: Dict[str, Dict[str, Any]] = {}
+    compatible_formalisms: List[str] = []
+    formalism_availability: Dict[str, bool] = {}
+    dropped: List[str] = []
+    drop_reasons: Dict[str, str] = {}
+    target_ok = True
+    incompatible_formalisms: List[Dict[str, Any]] = []
+    for formalism in NON_DUAL_BRIDGE_FORMALISMS:
+        translated_ok = True
+        formalism_members: List[Dict[str, Any]] = []
+        formalism_dropped: List[str] = []
+        formalism_reasons: Dict[str, str] = {}
+        for constraint in raw_constraints:
+            translation = translate_obligation(
+                {
+                    "constraints": [constraint],
+                    "unit_signature": unit_signature,
+                    "spec_drift": spec_drift,
+                    "physical_validation_required": bool(
+                        data.get("physical_validation_required", False)
+                    ),
+                },
+                source,
+                formalism,
+                registry_snapshot=fallback_snapshot,
+            )
+            formalism_availability[formalism] = bool(
+                translation.get("target_backend_available", False)
+            )
+            retained = bool(
+                translation.get("constraint_retention_ok", False)
+                and not translation.get("translation_semantic_mismatch", False)
+            )
+            if not retained:
+                translated_ok = False
+                reason = str(
+                    (translation.get("drop_reasons") or {}).get(constraint)
+                    or translation.get("ceiling_reason")
+                    or "dropped_constraints"
+                )
+                formalism_dropped.append(constraint)
+                formalism_reasons[constraint] = reason
+                formalism_members.append(
+                    {
+                        "formalism": formalism,
+                        "source_formalism": source,
+                        "target_formalism": formalism,
+                        "constraint": constraint,
+                        "retained": False,
+                        "drop_reason": reason,
+                    }
+                )
+                continue
+            translated_text = str((translation.get("translated_constraints") or [""])[0] or constraint)
+            canonical = _canonical_constraint_text(translated_text)
+            entry = classes.setdefault(
+                canonical,
+                {
+                    "canonical": canonical,
+                    "quotient_representative": canonical,
+                    "members": [],
+                },
+            )
+            member = {
+                "formalism": formalism,
+                "source_formalism": source,
+                "target_formalism": formalism,
+                "constraint": translated_text,
+                "retained": True,
+                "drop_reason": None,
+                "equivalence_class": canonical,
+            }
+            entry["members"].append(member)
+            formalism_members.append(member)
+        if translated_ok and raw_constraints:
+            compatible_formalisms.append(formalism)
+        elif raw_constraints:
+            incompatible_formalisms.append(
+                {
+                    "formalism": formalism,
+                    "dropped_constraints": formalism_dropped,
+                    "drop_reasons": formalism_reasons,
+                }
+            )
+            if formalism in (source, target):
+                for constraint in formalism_dropped:
+                    if constraint not in dropped:
+                        dropped.append(constraint)
+                    drop_reasons[constraint] = formalism_reasons.get(
+                        constraint, "dropped_constraints"
+                    )
+                if formalism == target:
+                    target_ok = False
+    equivalence_classes = [
+        classes[key] for key in sorted(classes)
+    ]
+    quotient_representation = [row["canonical"] for row in equivalence_classes]
+    target_compatible = bool(target in compatible_formalisms or not raw_constraints)
+    source_compatible = bool(source in compatible_formalisms or not raw_constraints)
+    retention_ok = bool(target_ok and source_compatible and target_compatible)
+    mismatch = bool(dropped or data.get("translation_semantic_mismatch") is True)
+    vetoes: List[str] = []
+    if dropped:
+        vetoes.append("dropped_constraints")
+    if mismatch:
+        vetoes.append("translation_semantic_mismatch")
+    if spec_drift:
+        vetoes.append("spec_drift")
+    jointly_analyzable = bool(
+        source_compatible and target_compatible and retention_ok and not mismatch
+    )
+    bridge_id = "ndb_" + hashlib.sha256(
+        json.dumps(
+            {
+                "source": source,
+                "target": target,
+                "quotient": quotient_representation,
+                "unit_signature": unit_signature,
+                "constraints": raw_constraints,
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+            default=str,
+        ).encode("utf-8")
+    ).hexdigest()[:16]
+    boundary_status = "vetoed" if vetoes else (
+        "bounded_non_dual_bridge" if jointly_analyzable else "partial_explicit_bridge"
+    )
+    return {
+        "ok": not vetoes,
+        "non_dual_bridge_id": bridge_id,
+        "source_formalism": source,
+        "target_formalism": target,
+        "formalisms_supported": list(NON_DUAL_BRIDGE_FORMALISMS),
+        "compatible_formalisms": compatible_formalisms,
+        "incompatible_formalisms": incompatible_formalisms,
+        "formalism_availability": formalism_availability,
+        "equivalence_classes": equivalence_classes,
+        "quotient_representation": quotient_representation,
+        "constraints": list(raw_constraints),
+        "quotient_reduction": max(0, len(raw_constraints) - len(quotient_representation)),
+        "dropped_constraints": dropped,
+        "drop_reasons": drop_reasons,
+        "constraint_retention_ok": retention_ok,
+        "unit_signature": unit_signature,
+        "spec_drift": spec_drift,
+        "translation_semantic_mismatch": mismatch,
+        "vetoes": vetoes,
+        "jointly_analyzable": jointly_analyzable,
+        "boundary_status": boundary_status,
+        "ceiling_reason": vetoes[0] if vetoes else None,
+        "physical_validation_required": bool(data.get("physical_validation_required", False)),
+        "verified": False,
+        "formal_proof_claimed": False,
     }
 
 
@@ -1524,6 +1729,27 @@ def route_obligation(
         if cross_translation.get("translation_semantic_mismatch"):
             result["translation_semantic_mismatch"] = True
 
+    # Non-dual equivalence/quotient bridge when formalisms are present or requested.
+    if (
+        (data.get("source_formalism") and data.get("target_formalism"))
+        or data.get("non_dual_bridge")
+    ):
+        bridge = non_dual_bridge(data)
+        result["non_dual_bridge"] = bridge
+        result["non_dual_bridge_id"] = bridge["non_dual_bridge_id"]
+        result["non_dual_equivalence_classes"] = bridge["quotient_representation"]
+        result["non_dual_jointly_analyzable"] = bridge["jointly_analyzable"]
+        if bridge.get("spec_drift"):
+            result["spec_drift"] = True
+        if bridge.get("translation_semantic_mismatch"):
+            result["translation_semantic_mismatch"] = True
+        for item in bridge.get("dropped_constraints") or []:
+            if item not in dropped:
+                dropped.append(item)
+        result["dropped_constraints"] = list(dropped)
+        if not bridge.get("constraint_retention_ok", True):
+            result["constraint_retention_ok"] = False
+
     parity_mismatch = bool(
         data.get("translation_semantic_mismatch") is True
         or result.get("translation_semantic_mismatch") is True
@@ -1621,6 +1847,75 @@ def route_obligation(
         )
     except Exception:  # pragma: no cover - defensive
         result.setdefault("ceiling_reason", None)
+    # Bounded ineffability escalation ladder for unrepresentable/out-of-scope
+    # or axiom-gap obligations. It never overrides honest abstention.
+    boundary_word = str(result.get("boundary_status") or data.get("boundary_status") or "").lower()
+    ceiling_word = str(result.get("ceiling_reason") or data.get("ceiling_reason") or "").lower()
+    escalation_trigger = bool(
+        boundary_word in ("unrepresentable", "out_of_scope")
+        or ceiling_word in ("unrepresentable", "out_of_scope", "missing_axioms", "resource_capped")
+        or data.get("missing_axioms")
+        or result.get("missing_axioms")
+        or data.get("escalate_boundary")
+    )
+    if escalation_trigger:
+        try:
+            import insider_defect_router as _idr
+
+            escalation = _idr.escalate_boundary_case(
+                {
+                    **data,
+                    "boundary_status": boundary_word or "out_of_scope",
+                    "ceiling_reason": result.get("ceiling_reason") or data.get("ceiling_reason"),
+                    "missing_axioms": list(
+                        data.get("missing_axioms") or result.get("missing_axioms") or []
+                    ),
+                    "paradox_class": data.get("paradox_class") or result.get("paradox_class"),
+                    "minimal_witness": result.get("minimal_witness") or data.get("minimal_witness"),
+                    "constraints": result.get("constraints") or data.get("constraints"),
+                    "lhs": data.get("lhs"),
+                    "rhs": data.get("rhs"),
+                    "unit_signature": result.get("unit_signature") or data.get("unit_signature"),
+                    "physical_validation_required": bool(
+                        result.get("physical_validation_required")
+                        or data.get("physical_validation_required")
+                    ),
+                },
+                source_formalism=data.get("source_formalism"),
+                target_formalism=data.get("target_formalism"),
+                repo_root=root,
+                cycle=int(cycle),
+                prior_attempts=int(data.get("escalation_prior_attempts", 0) or 0),
+            )
+            result["ineffability_escalation"] = escalation
+            result["boundary_resolution_ladder"] = {
+                "resolution_status": escalation.get("resolution_status"),
+                "resolved_boundary": escalation.get("resolved_boundary"),
+                "abstained": escalation.get("abstained"),
+                "boundary_status": escalation.get("boundary_status"),
+                "ceiling_reason": escalation.get("ceiling_reason"),
+                "missing_axioms": list(escalation.get("missing_axioms") or []),
+                "minimal_witness": escalation.get("minimal_witness"),
+                "non_dual_bridge_id": escalation.get("non_dual_bridge_id"),
+                "steps": [
+                    {"step": s.get("step"), "name": s.get("name"), "status": s.get("status")}
+                    for s in (escalation.get("ladder_steps") or [])
+                ],
+                "circuit_breaker_tripped": escalation.get("circuit_breaker_tripped"),
+            }
+            if escalation.get("abstained"):
+                # Preserve honest boundary tags; never mask an abstention.
+                result["boundary_status"] = escalation.get("boundary_status") or result.get("boundary_status")
+                result["ceiling_reason"] = escalation.get("ceiling_reason") or result.get("ceiling_reason")
+                result["missing_axioms"] = list(escalation.get("missing_axioms") or [])
+                result["minimal_witness"] = escalation.get("minimal_witness")
+                result["abstained"] = True
+            elif escalation.get("resolved_boundary"):
+                result["boundary_status"] = escalation.get("boundary_status")
+                result["ceiling_reason"] = escalation.get("ceiling_reason")
+                result["resolved_boundary_representability"] = True
+        except Exception:  # pragma: no cover - non-blocking hook
+            result["ineffability_escalation"] = {"ok": False, "reason": "escalation_unavailable"}
     return result
 
 

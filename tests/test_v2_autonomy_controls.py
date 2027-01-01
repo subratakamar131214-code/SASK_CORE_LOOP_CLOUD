@@ -3723,5 +3723,327 @@ class TestTranscendentalCompilerAndSkills(unittest.TestCase):
         self.assertEqual(router2.summary()["open_count"], 1)
 
 
+class TestNonDualIneffabilityAndHorizon(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        (self.root / "state").mkdir(parents=True, exist_ok=True)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_non_dual_bridge_and_heavy_slot_honesty(self) -> None:
+        obligation = {
+            "constraints": ["x + 1 == 2", "x+1 == 2"],
+            "source_formalism": "sympy",
+            "target_formalism": "egraph_engine",
+            "unit_signature": "kg|m",
+        }
+        bridge = solver_factory.non_dual_bridge(obligation)
+        self.assertTrue(bridge["ok"])
+        self.assertTrue(bridge["non_dual_bridge_id"].startswith("ndb_"))
+        self.assertTrue(bridge["jointly_analyzable"])
+        self.assertTrue(bridge["constraint_retention_ok"])
+        self.assertFalse(bridge["translation_semantic_mismatch"])
+        self.assertEqual(bridge["source_formalism"], "sympy")
+        self.assertEqual(bridge["target_formalism"], "egraph_engine")
+        self.assertEqual(bridge["unit_signature"], "kg|m")
+        self.assertGreaterEqual(bridge["quotient_reduction"], 1)
+        self.assertEqual(bridge["quotient_representation"], ["x+1=2"])
+        self.assertIn("sympy", bridge["compatible_formalisms"])
+        self.assertIn("egraph_engine", bridge["compatible_formalisms"])
+        self.assertTrue(bridge["equivalence_classes"])
+        members = bridge["equivalence_classes"][0]["members"]
+        self.assertTrue(
+            all(
+                m["source_formalism"] == "sympy"
+                and m["target_formalism"] == m["formalism"]
+                for m in members
+            )
+        )
+        self.assertFalse(bridge["formal_proof_claimed"])
+        self.assertFalse(bridge["verified"])
+        again = solver_factory.non_dual_bridge(obligation)
+        self.assertEqual(bridge["non_dual_bridge_id"], again["non_dual_bridge_id"])
+        self.assertEqual(
+            solver_registry.non_dual_bridge(obligation)["non_dual_bridge_id"],
+            bridge["non_dual_bridge_id"],
+        )
+        lossy = solver_factory.non_dual_bridge(
+            {
+                "constraints": ["x + 1 == 2"],
+                "source_formalism": "sympy",
+                "target_formalism": "python-sat",
+            }
+        )
+        self.assertFalse(lossy["ok"])
+        self.assertEqual(lossy["boundary_status"], "vetoed")
+        self.assertTrue(lossy["translation_semantic_mismatch"])
+        self.assertFalse(lossy["jointly_analyzable"])
+        self.assertIn("dropped_constraints", lossy["vetoes"])
+        self.assertTrue(lossy["dropped_constraints"])
+        routed = solver_factory.route_obligation(
+            {
+                "domain": "rationals",
+                "variant": "exact_fraction",
+                "kind": "rational_identity",
+                "lhs": "1/3 + 1/6",
+                "rhs": "1/2",
+                "constraints": ["x + 1 == 2"],
+                "source_formalism": "sympy",
+                "target_formalism": "egraph_engine",
+                "unit_signature": "kg|m",
+            },
+            repo_root=self.root,
+        )
+        self.assertIn("non_dual_bridge_id", routed)
+        self.assertIn("non_dual_equivalence_classes", routed)
+        self.assertEqual(routed["unit_signature"], "kg|m")
+        snap = solver_registry.snapshot()
+        self.assertEqual(snap["horizon_mode"], "regulative_absolute_asymptotic")
+        self.assertGreater(snap["horizon_gap"], 0.0)
+        self.assertIn("micro_solver", snap["non_dual_bridge_formalisms"])
+        for slot in snap["heavy_solver_slots"]:
+            if slot.get("slot") in ("coqc", "lean", "isabelle") and not slot.get("available"):
+                self.assertTrue(slot["unprovisioned_heavy_slot"])
+                self.assertFalse(slot["external_prover_provisioned"])
+                self.assertEqual(slot["boundary_status"], "missing_backend")
+
+    def test_ineffability_escalation_ladder_and_honest_abstention(self) -> None:
+        reencoded = idr.escalate_boundary_case(
+            {
+                "boundary_status": "unrepresentable",
+                "constraints": ["x + 1 == 2"],
+                "source_formalism": "python-sat",
+                "target_formalism": "python-sat",
+            }
+        )
+        self.assertEqual(reencoded["resolution_status"], "resolved_reencoded")
+        self.assertTrue(reencoded["resolved_boundary"])
+        self.assertFalse(reencoded["formal_proof_claimed"])
+        lifted = idr.escalate_boundary_case(
+            {
+                "boundary_status": "unrepresentable",
+                "constraints": ["x + 1 == 2", "x+1 == 2"],
+            }
+        )
+        self.assertEqual(lifted["resolution_status"], "resolved_lifted_quotient")
+        self.assertTrue(lifted["non_dual_bridge_id"].startswith("ndb_"))
+        self.assertEqual(lifted["quotient_representation"], ["x+1=2"])
+        schema = idr.escalate_boundary_case(
+            {
+                "boundary_status": "out_of_scope",
+                "missing_axioms": ["custom_schema_rule"],
+                "constraints": ["a_mystery(b)"],
+            }
+        )
+        self.assertEqual(schema["resolution_status"], "resolved_schema_extension")
+        self.assertTrue(schema["schema_probe"]["sandboxed"])
+        self.assertFalse(schema["schema_probe"]["protected_suites_mutated"])
+        self.assertEqual(schema["candidate_axioms_proposed"], ["custom_schema_rule"])
+        abstained = idr.escalate_boundary_case(
+            {
+                "boundary_status": "out_of_scope",
+                "paradox_class": "self_reference",
+                "ceiling_reason": "undecidable_self_reference",
+                "missing_axioms": ["stratified_truth_predicate"],
+                "minimal_witness": "L <-> not L",
+            }
+        )
+        self.assertEqual(abstained["resolution_status"], "abstained_honest")
+        self.assertTrue(abstained["abstained"])
+        self.assertTrue(abstained["quarantined"])
+        self.assertTrue(abstained["routed"])
+        self.assertEqual(abstained["boundary_status"], "out_of_scope")
+        self.assertEqual(abstained["ceiling_reason"], "undecidable_self_reference")
+        self.assertEqual(abstained["missing_axioms"], ["stratified_truth_predicate"])
+        self.assertEqual(abstained["minimal_witness"], "L <-> not L")
+        self.assertEqual(abstained["routed_defect"]["kind"], "boundary_abstention")
+        self.assertEqual(
+            [s["step"] for s in abstained["ladder_steps"]], [1, 2, 3, 4]
+        )
+        self.assertEqual(abstained["ladder_steps"][-1]["status"], "abstained")
+        for forbidden in report_linter.FORBIDDEN_CLOSURE_TAGS:
+            self.assertNotIn(forbidden, json.dumps(abstained).lower())
+        physical = idr.escalate_boundary_case(
+            {
+                "boundary_status": "out_of_scope",
+                "paradox_class": "physical_measurement_boundary",
+                "ceiling_reason": "physical_validation_required",
+                "physical_validation_required": True,
+                "missing_axioms": ["calibrated_physical_apparatus"],
+            }
+        )
+        self.assertTrue(physical["abstained"])
+        self.assertTrue(physical["physical_validation_required"])
+        tripped = idr.escalate_boundary_case(
+            {
+                "boundary_status": "out_of_scope",
+                "paradox_class": "halting",
+                "missing_axioms": ["halting_oracle"],
+            },
+            prior_attempts=3,
+        )
+        self.assertTrue(tripped["circuit_breaker_tripped"])
+        self.assertTrue(tripped["abstained"])
+        self.assertEqual(
+            tripped["ladder_steps"][-1]["status"],
+            "abstained_circuit_breaker_tripped",
+        )
+        summary = idr.summarize_escalations(
+            [reencoded, lifted, schema, abstained]
+        )
+        self.assertEqual(summary["total"], 4)
+        self.assertEqual(summary["resolved_reencoded"], 1)
+        self.assertEqual(summary["resolved_lifted_quotient"], 1)
+        self.assertEqual(summary["resolved_schema_extension"], 1)
+        self.assertEqual(summary["abstained_honest"], 1)
+        self.assertEqual(summary["overall_resolution_rate"], 0.75)
+        self.assertEqual(len(summary["remaining_honest_abstentions"]), 1)
+        self.assertEqual(
+            summary["remaining_honest_abstentions"][0]["ceiling_reason"],
+            "undecidable_self_reference",
+        )
+        routed = idr.route_escalation_result(self.root, abstained)
+        self.assertTrue(routed["ok"])
+        self.assertTrue(routed["routed"])
+        cycle = idr.run_cycle(
+            self.root,
+            boundary_cases=[
+                {
+                    "boundary_status": "out_of_scope",
+                    "paradox_class": "self_reference",
+                    "ceiling_reason": "undecidable_self_reference",
+                    "missing_axioms": ["stratified_truth_predicate"],
+                }
+            ],
+            dry_run=True,
+        )
+        self.assertTrue(cycle["ok"])
+        self.assertEqual(cycle["ineffability_escalations"]["abstained_honest"], 1)
+
+    def test_boundary_closure_guard_rejects_unverified_clear(self) -> None:
+        item = {"boundary_status": "out_of_scope", "kind": "out_of_scope_boundary"}
+        rejected = report_linter.boundary_closure_decision(item)
+        self.assertFalse(rejected["allowed"])
+        self.assertEqual(rejected["reason"], "unverified_boundary_closure_rejected")
+        mismatch = report_linter.boundary_closure_decision(
+            item,
+            {
+                "verified_solver_evidence": True,
+                "constraint_retention_ok": False,
+                "translation_semantic_mismatch": True,
+            },
+        )
+        self.assertFalse(mismatch["allowed"])
+        abstained = report_linter.boundary_closure_decision(
+            item, {"verified_solver_evidence": True, "abstained": True}
+        )
+        self.assertFalse(abstained["allowed"])
+        verified = report_linter.boundary_closure_decision(
+            item,
+            {"verified_solver_evidence": True, "constraint_retention_ok": True},
+        )
+        self.assertTrue(verified["allowed"])
+        flagged = report_linter.unverified_boundary_closure_lines(
+            "out_of_scope boundary cleared without evidence"
+        )
+        self.assertEqual(len(flagged), 1)
+        clean = report_linter.unverified_boundary_closure_lines(
+            "out_of_scope boundary cleared with verified_solver_evidence"
+        )
+        self.assertEqual(clean, [])
+        router = idr.DefectRouter(self.root)
+        router.observe(
+            [
+                {
+                    "kind": "out_of_scope_boundary",
+                    "key": "os_guard",
+                    "detail": "out_of_scope boundary held",
+                    "boundary_status": "out_of_scope",
+                }
+            ]
+        )
+        cleared = router.reconcile_closed(self.root, [])
+        self.assertEqual(cleared["closed_count"], 0)
+        self.assertTrue(cleared["blocked_count"] >= 1)
+        self.assertIn(
+            "unverified_boundary_closure_rejected",
+            {b.get("blocked_reason") for b in cleared["blocked_closures"]},
+        )
+        self.assertEqual(router.summary()["open_count"], 1)
+        evidence_root = self.root / "verified"
+        evidence_root.mkdir(parents=True, exist_ok=True)
+        router2 = idr.DefectRouter(evidence_root)
+        router2.observe(
+            [
+                {
+                    "kind": "out_of_scope_boundary",
+                    "key": "os_guard2",
+                    "detail": "out_of_scope boundary resolved",
+                    "boundary_status": "out_of_scope",
+                }
+            ]
+        )
+        verified_clear = router2.reconcile_closed(
+            evidence_root,
+            [
+                {
+                    "kind": "out_of_scope_boundary",
+                    "key": "os_guard2",
+                    "boundary_status": "out_of_scope",
+                    "verified_solver_evidence": True,
+                    "constraint_retention_ok": True,
+                    "translation_semantic_mismatch": False,
+                }
+            ],
+        )
+        self.assertEqual(verified_clear["closed_count"], 1)
+        self.assertEqual(router2.summary()["open_count"], 0)
+
+    def test_regulative_horizon_and_non_dual_tension_pairing(self) -> None:
+        expansion = fa.run_frontier_expansion(self.root, dry_run=True)
+        self.assertEqual(expansion["horizon_mode"], "regulative_absolute_asymptotic")
+        self.assertGreater(expansion["horizon_gap"], 0.0)
+        self.assertTrue(expansion["non_closing"])
+        self.assertFalse(expansion["absolute_achieved"])
+        result = peak_compiler.PeakCompiler(self.root).compile(
+            ["improve solver reliability", "material soil sensor calibration"],
+            cycle=9,
+            seed=13,
+        )
+        self.assertEqual(result["horizon_mode"], "regulative_absolute_asymptotic")
+        self.assertGreater(result["horizon_gap"], 0.0)
+        self.assertTrue(result["non_closing"])
+        self.assertFalse(result["absolute_achieved"])
+        self.assertFalse(result["transcendental"]["absolute_achieved"])
+        self.assertGreater(result["transcendental"]["horizon_gap"], 0.0)
+        self.assertGreaterEqual(result["non_dual_pair_count"], 2)
+        pairs_by_concept: dict = {}
+        for artifact in result["all_artifacts"]:
+            pair = artifact["non_dual_tension_pair"]
+            self.assertEqual(pair["concept_key"], artifact["concept"].lower())
+            self.assertIn(pair["pair_id"], result["non_dual_pair_ids"])
+            self.assertTrue(pair["resolved_without_closure"])
+            self.assertFalse(pair["formal_proof_claimed"])
+            self.assertIn(
+                pair["tension_axis"],
+                ("nearest_feasible_variant_vs_nearest_realizable_alternative",),
+            )
+            pairs_by_concept.setdefault(artifact["concept"].lower(), set()).add(
+                pair["pair_id"]
+            )
+        self.assertTrue(all(len(ids) == 1 for ids in pairs_by_concept.values()))
+        self.assertEqual(len({next(iter(ids)) for ids in pairs_by_concept.values()}), 2)
+        for forbidden in peak_compiler.REGULATIVE_FORBIDDEN_TAGS:
+            self.assertNotIn(forbidden, json.dumps(result).lower())
+        horizon = telos_module.regulative_horizon_snapshot(self.root)
+        self.assertEqual(horizon["horizon_mode"], "regulative_absolute_asymptotic")
+        self.assertGreater(horizon["horizon_gap"], 0.0)
+        self.assertFalse(horizon["absolute_achieved"])
+        self.assertTrue(horizon["non_closing"])
+        self.assertIn("achieved_absolute", horizon["forbidden_closure_tags"])
+
+
 if __name__ == "__main__":
     unittest.main()

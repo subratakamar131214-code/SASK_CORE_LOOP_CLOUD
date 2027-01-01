@@ -507,3 +507,23 @@ defects each bounded cycle with no external LLM calls.
 - Bounded RSS mitigation: `cycle_telemetry` adds `max_ledger_bytes` in-place
   tail compaction and bounded ledger tail reads; `data_harvester` bounds
   `max_records`, stream bytes, and window shards.
+
+## 8. Regulative horizon, non-dual bridge, and ineffability ladder
+
+- **Regulative absolute horizon:** `horizon_mode=regulative_absolute_asymptotic`
+  and a strictly positive non-closing `horizon_gap` flow through `frontier_axes`,
+  `compiler/peak_compiler.py`, `telos.py`, `engineer.py`, and `solver_registry.py`.
+  Closure tags such as `100%_proved`, `kernel_proved`,
+  `physically_proven_without_testing`, and `achieved_absolute` stay forbidden.
+- **Non-dual bridge:** `solver_factory.non_dual_bridge` (facade in
+  `solver_registry`) unifies compatible constraints into equivalence/quotient
+  classes with `non_dual_bridge_id`, source/target provenance, `unit_signature`,
+  `spec_drift`, and mismatch vetoes across `sympy`, `egraph_engine`, `z3-solver`,
+  `python-sat`, `ortools`, and `micro_solver`.
+- **Dual tension pairing:** peak compiler artifacts carry
+  `non_dual_tension_pair` linking wish/friction/fiction modes without closure.
+- **Ineffability ladder:** `insider_defect_router.escalate_boundary_case` runs a
+  bounded 4-step ladder (re-encode, lift/quotient, sandboxed schema/DSL probe,
+  honest abstention with minimal witness and routing). `report_linter` and
+  `reconcile_closed` reject clearing `unrepresentable`/`out_of_scope` without
+  verified solver/translation evidence.
