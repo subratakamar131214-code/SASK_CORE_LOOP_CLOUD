@@ -36,6 +36,9 @@ TUNING_PATH = ROOT / "sask_tuning.json"
 MAX_RECORDS = 120
 MAX_FIXES = 200
 INEFFABILITY_EQUITABILITY_FIELDS = (
+    "horizon_mode",
+    "regulative_horizon_mode",
+    "horizon_gap",
     "ineffability_horizon_gap",
     "ineffability_achieved",
     "ineffability_self_upgrade_enabled",
