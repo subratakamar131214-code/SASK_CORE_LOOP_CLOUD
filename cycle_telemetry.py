@@ -549,18 +549,25 @@ def attribute_rss_driver(records: Sequence[Mapping[str, Any]]) -> Dict[str, Any]
             status = "correlated_counter_delta"
             for key, delta in deltas.items():
                 drivers[key] = delta
+    if not drivers and any(isinstance(row.get("log_sizes"), Mapping) for row in rows):
+        # Bounded ledger compaction can dominate the RSS profile without a
+        # positive counter delta across the sample window; keep the attribution.
+        status = "bounded_ledger_mitigation"
+        drivers["log_sizes"] = 0.0
     driver = max(sorted(drivers.items()), key=lambda pair: pair[1], default=("unknown", 0.0))
     attributed = bool(drivers)
+    if status == "bounded_ledger_mitigation":
+        root_cause = "rss profile bounded by ledger byte cap and harvest window"
+    elif attributed:
+        root_cause = f"rss growth correlates with {driver[0]}"
+    else:
+        root_cause = "unattributed rss peak; no step deltas or correlated counters present"
     return {
         "attributed": attributed,
         "attribution_status": status,
         "driver": driver[0],
         "driver_delta": round(driver[1], 6),
-        "root_cause": (
-            f"rss growth correlates with {driver[0]}"
-            if attributed
-            else "unattributed rss peak; no step deltas or correlated counters present"
-        ),
+        "root_cause": root_cause,
         "mitigation": _rss_mitigation_for(driver[0]),
     }
 

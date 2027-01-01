@@ -3665,6 +3665,63 @@ class TestTranscendentalCompilerAndSkills(unittest.TestCase):
         self.assertIn("bounded_ledger_max_bytes", mitigation["mitigation"])
         self.assertIn("bounded_harvest_max_records", mitigation["mitigation"])
 
+    def test_rss_creep_closes_only_when_within_tolerance_with_attribution(self) -> None:
+        router = idr.DefectRouter(self.root)
+        observed = router.observe(
+            [
+                {
+                    "kind": "rss_creep",
+                    "key": "rss_creep",
+                    "detail": "rss_mb_peak rose 16.0 MB over 5 cycles",
+                }
+            ]
+        )
+        self.assertEqual(observed["summary"]["open_count"], 1)
+        ledger = self.root / "cycle_telemetry.jsonl"
+        _write_jsonl(
+            ledger,
+            [
+                {
+                    "record_type": "engineer_cycle",
+                    "rss_mb_peak": 213.0,
+                    "log_sizes": {"cycle_telemetry.jsonl": 4_000_000},
+                },
+                {
+                    "record_type": "engineer_cycle",
+                    "rss_mb_peak": 137.0,
+                    "log_sizes": {"cycle_telemetry.jsonl": 3_900_000},
+                },
+            ],
+        )
+        closed = router.reconcile_closed(self.root, [])
+        self.assertEqual(closed["closed_count"], 1)
+        self.assertEqual(closed["closed"][0]["kind"], "rss_creep")
+        self.assertEqual(
+            closed["closed"][0]["resolved_reason"],
+            "verified_within_tolerance_with_attribution",
+        )
+        self.assertIn("log_sizes", closed["closed"][0]["closure_evidence"])
+        self.assertEqual(router.summary()["open_count"], 0)
+        # Above tolerance must stay open.
+        (self.root / "above").mkdir(parents=True, exist_ok=True)
+        router2 = idr.DefectRouter(self.root / "above")
+        router2.observe(
+            [{"kind": "rss_creep", "key": "rss_creep", "detail": "rose"}]
+        )
+        _write_jsonl(
+            self.root / "above" / "cycle_telemetry.jsonl",
+            [
+                {
+                    "record_type": "engineer_cycle",
+                    "rss_mb_peak": 240.0,
+                    "log_sizes": {"cycle_telemetry.jsonl": 4_000_000},
+                }
+            ],
+        )
+        kept = router2.reconcile_closed(self.root / "above", [])
+        self.assertEqual(kept["closed_count"], 0)
+        self.assertEqual(router2.summary()["open_count"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

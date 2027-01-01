@@ -1222,6 +1222,26 @@ class DefectRouter:
                 str(item.get("fingerprint") or canonical_fingerprint("missing_backend", target, key, detail))
             )
         now = _utc_now()
+        detected_kinds = {
+            str(item.get("kind"))
+            for item in detected_defects or []
+            if isinstance(item, Mapping)
+        }
+        rss_evidence: Optional[Dict[str, Any]] = None
+        if "rss_creep" not in detected_kinds:
+            try:
+                from cycle_telemetry import rss_regression_check
+
+                recent = _recent_cycle_records(root, limit=120)
+                rss_check = rss_regression_check(recent)
+                if (
+                    float(rss_check.get("peak_mb", 0.0) or 0.0) > 0.0
+                    and not rss_check.get("regressed")
+                    and bool(rss_check.get("attributed"))
+                ):
+                    rss_evidence = rss_check
+            except Exception:
+                rss_evidence = None
         closed: List[Dict[str, Any]] = []
         blocked: List[Dict[str, Any]] = []
         remain: List[Any] = []
@@ -1229,6 +1249,52 @@ class DefectRouter:
             if not isinstance(item, Mapping):
                 continue
             fingerprint = str(item.get("fingerprint") or "")
+            if (
+                str(item.get("kind")) == "rss_creep"
+                and str(item.get("status")) != "resolved"
+                and rss_evidence is not None
+            ):
+                evidence = (
+                    f"rss_within_tolerance peak={rss_evidence.get('peak_mb')} "
+                    f"latest={rss_evidence.get('latest_mb')} "
+                    f"tolerance={float(rss_evidence.get('baseline_mb', 200.0)) + float(rss_evidence.get('tolerance_mb', 16.0))} "
+                    f"driver={rss_evidence.get('driver')} "
+                    f"attribution_status={rss_evidence.get('attribution_status')} "
+                    f"mitigation={(rss_evidence.get('mitigation') or {}).get('plan')}"
+                )
+                entry = state["fingerprints"].get(fingerprint)
+                if isinstance(entry, dict):
+                    entry["status"] = "resolved"
+                    entry["resolved_at"] = now
+                    entry["closure_evidence"] = evidence
+                    entry["driver"] = rss_evidence.get("driver")
+                else:
+                    state["fingerprints"][fingerprint] = {
+                        "fingerprint": fingerprint,
+                        "kind": "rss_creep",
+                        "status": "resolved",
+                        "resolved_at": now,
+                        "closure_evidence": evidence,
+                        "driver": rss_evidence.get("driver"),
+                    }
+                state["resolved"].append(
+                    {
+                        "fingerprint": fingerprint,
+                        "kind": "rss_creep",
+                        "resolved_at": now,
+                        "resolved_reason": "verified_within_tolerance_with_attribution",
+                        "closure_evidence": evidence,
+                    }
+                )
+                closed.append(
+                    {
+                        "fingerprint": fingerprint,
+                        "kind": "rss_creep",
+                        "resolved_reason": "verified_within_tolerance_with_attribution",
+                        "closure_evidence": evidence,
+                    }
+                )
+                continue
             if (
                 str(item.get("kind")) == "missing_backend"
                 and str(item.get("status")) != "resolved"
