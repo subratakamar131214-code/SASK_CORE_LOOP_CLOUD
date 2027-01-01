@@ -1940,12 +1940,24 @@ def generate_peak_artifacts(
     seed: int = 0,
     limit: int = 12,
     root: Union[str, Path, None] = None,
+    prior_artifacts: Optional[List[Dict[str, Any]]] = None,
+    use_archive: bool = False,
+    persist_archive: bool = False,
+    working_set_cap: int = 24,
 ) -> Dict[str, Any]:
-    """Compile peak-quality wish/fiction/friction artifacts (deterministic)."""
+    """Compile transcendental peak wish/fiction/friction artifacts (deterministic)."""
     from compiler.peak_compiler import compile_peak_artifacts
 
     return compile_peak_artifacts(
-        concepts, cycle=cycle, seed=seed, limit=limit, repo_root=root
+        concepts,
+        cycle=cycle,
+        seed=seed,
+        limit=limit,
+        repo_root=root,
+        prior_artifacts=prior_artifacts,
+        use_archive=use_archive,
+        persist_archive=persist_archive,
+        working_set_cap=working_set_cap,
     )
 
 

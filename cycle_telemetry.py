@@ -35,7 +35,14 @@ TUNING_PATH = ROOT / "sask_tuning.json"
 
 MAX_RECORDS = 120
 MAX_FIXES = 200
-MEMORY_INVARIANTS: Dict[str, Any] = {"revision": 1, "max_ledger_lines": 20000, "max_steps_per_record": 128, "compact_batch": 256}
+MEMORY_INVARIANTS: Dict[str, Any] = {
+    "revision": 2,
+    "max_ledger_lines": 20000,
+    "max_ledger_bytes": 4_000_000,
+    "max_steps_per_record": 128,
+    "compact_batch": 256,
+    "bounded_harvest_max_records": 2000,
+}
 
 VERDICT_RECORD_TYPE = "verification_verdict"
 SCALE_RECORD_TYPE = "scale_event"
@@ -485,6 +492,10 @@ def _rss_mitigation_for(driver: str) -> Dict[str, Any]:
     return {
         "plan": plan,
         "bounded_ledger_max_lines": int(MEMORY_INVARIANTS.get("max_ledger_lines", 20000) or 20000),
+        "bounded_ledger_max_bytes": int(MEMORY_INVARIANTS.get("max_ledger_bytes", 4_000_000) or 4_000_000),
+        "bounded_harvest_max_records": int(
+            MEMORY_INVARIANTS.get("bounded_harvest_max_records", 2000) or 2000
+        ),
         "bounded_steps_per_record": int(MEMORY_INVARIANTS.get("max_steps_per_record", 128) or 128),
         "automatic": True,
     }
@@ -604,12 +615,16 @@ def rss_regression_check(
 
 
 def _ledger_records(path: Path, limit: int = 200) -> List[Dict[str, Any]]:
+    """Read only the bounded tail of the telemetry ledger."""
     rows: List[Dict[str, Any]] = []
     try:
-        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        size = path.stat().st_size
+        with path.open("rb") as handle:
+            handle.seek(max(0, size - 512 * 1024))
+            data = handle.read().decode("utf-8", errors="replace")
     except OSError:
         return rows
-    for line in lines[-max(1, int(limit)) :]:
+    for line in data.splitlines():
         line = line.strip()
         if not line:
             continue
@@ -619,7 +634,7 @@ def _ledger_records(path: Path, limit: int = 200) -> List[Dict[str, Any]]:
             continue
         if isinstance(item, dict):
             rows.append(item)
-    return rows
+    return rows[-max(1, int(limit)) :]
 
 
 def memory_and_signal_invariants(
@@ -677,17 +692,27 @@ def memory_and_signal_invariants(
     }
 
 
+def _max_ledger_bytes() -> int:
+    try:
+        return max(1024, int(MEMORY_INVARIANTS.get("max_ledger_bytes", 4_000_000) or 4_000_000))
+    except (TypeError, ValueError):
+        return 4_000_000
+
+
 def compact_ledger_bounded(
     path: Optional[Path | str] = None,
     *,
     max_lines: Optional[int] = None,
+    max_bytes: Optional[int] = None,
 ) -> Dict[str, Any]:
-    """Bound ledger retention by keeping the newest ``max_lines`` records.
+    """Bound ledger retention by newest ``max_lines`` and ``max_bytes``.
 
     The file is rewritten atomically in place; it is never deleted or renamed.
+    Only the tail is read, so compaction of a large ledger stays bounded.
     """
     target = Path(path) if path is not None else LEDGER_PATH
     cap = max(1, int(max_lines if max_lines is not None else _max_ledger_lines()))
+    byte_cap = max(1024, int(max_bytes if max_bytes is not None else _max_ledger_bytes()))
     if not target.is_file():
         return {
             "ok": True,
@@ -697,9 +722,18 @@ def compact_ledger_bounded(
             "before_lines": 0,
             "after_lines": 0,
             "max_lines": cap,
+            "max_bytes": byte_cap,
         }
     try:
-        lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
+        size = target.stat().st_size
+        tail_budget = byte_cap * 2
+        if size > tail_budget:
+            with target.open("rb") as handle:
+                handle.seek(max(0, size - tail_budget))
+                text = handle.read().decode("utf-8", errors="replace")
+        else:
+            text = target.read_text(encoding="utf-8", errors="replace")
+        lines = text.splitlines()
     except OSError:
         return {
             "ok": False,
@@ -709,9 +743,23 @@ def compact_ledger_bounded(
             "before_lines": 0,
             "after_lines": 0,
             "max_lines": cap,
+            "max_bytes": byte_cap,
         }
     before = len(lines)
-    if before <= cap:
+    before_bytes = sum(len(line.encode("utf-8")) + 1 for line in lines)
+    kept: List[str] = []
+    used = 0
+    for line in reversed(lines[-cap:]):
+        line_bytes = len(line.encode("utf-8")) + 1
+        if kept and used + line_bytes > byte_cap:
+            break
+        kept.append(line)
+        used += line_bytes
+        if used >= byte_cap:
+            break
+    kept.reverse()
+    trimmed = len(kept) < before or before_bytes > byte_cap
+    if not trimmed:
         return {
             "ok": True,
             "compacted": False,
@@ -720,8 +768,8 @@ def compact_ledger_bounded(
             "before_lines": before,
             "after_lines": before,
             "max_lines": cap,
+            "max_bytes": byte_cap,
         }
-    kept = lines[-cap:]
     try:
         atomic_write_text(target, "\n".join(kept) + "\n")
     except OSError:
@@ -733,6 +781,7 @@ def compact_ledger_bounded(
             "before_lines": before,
             "after_lines": before,
             "max_lines": cap,
+            "max_bytes": byte_cap,
         }
     return {
         "ok": True,
@@ -741,7 +790,10 @@ def compact_ledger_bounded(
         "path": str(target),
         "before_lines": before,
         "after_lines": len(kept),
+        "before_bytes": before_bytes,
+        "after_bytes": used,
         "max_lines": cap,
+        "max_bytes": byte_cap,
     }
 
 
@@ -749,13 +801,14 @@ def maybe_compact_ledger(path: Optional[Path | str] = None) -> Dict[str, Any]:
     """Cheap size-gated compaction check used after telemetry appends."""
     target = Path(path) if path is not None else LEDGER_PATH
     cap = _max_ledger_lines()
+    byte_cap = _max_ledger_bytes()
     try:
         size = target.stat().st_size
     except OSError:
         return {"ok": True, "compacted": False, "reason": "missing_ledger", "path": str(target)}
-    if size <= cap * 220:
+    if size <= min(cap * 220, byte_cap):
         return {"ok": True, "compacted": False, "reason": "below_size_threshold", "path": str(target)}
-    return compact_ledger_bounded(target, max_lines=cap)
+    return compact_ledger_bounded(target, max_lines=cap, max_bytes=byte_cap)
 
 
 def append_record(record: Dict[str, Any]) -> None:
@@ -1468,3 +1521,5 @@ def record_precision_telemetry(
         with target.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(entry, sort_keys=True, default=str) + "\n")
     return entry
+
+# Skill pointer (loaded on demand only; never imported by this module).

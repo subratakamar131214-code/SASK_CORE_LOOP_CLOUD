@@ -37,8 +37,11 @@ HOLDOUT_BASENAMES = frozenset(
     }
 )
 DEFAULT_SHARD_MAX_LINES = 200
-DEFAULT_MAX_HASHES = 4000
-DEFAULT_MAX_CONTEXT_RECORDS = 512
+DEFAULT_MAX_HASHES = 1000
+DEFAULT_MAX_CONTEXT_RECORDS = 256
+DEFAULT_MAX_RECORDS = 2000
+DEFAULT_MAX_STREAM_BYTES = 1024 * 1024
+DEFAULT_MAX_WINDOW_SHARDS = 60
 DEFAULT_SIGNAL_WINDOW = 40
 DEFAULT_UNKNOWN_CEILING = 0.85
 SIGNAL_OUTCOMES = frozenset({"proved", "disproved_with_counterexample"})
@@ -605,7 +608,8 @@ class Harvester:
         shard_max_lines: int = DEFAULT_SHARD_MAX_LINES,
         max_hashes: int = DEFAULT_MAX_HASHES,
         max_context_records: int = DEFAULT_MAX_CONTEXT_RECORDS,
-        max_records: Optional[int] = None,
+        max_records: Optional[int] = DEFAULT_MAX_RECORDS,
+        max_stream_bytes: int = DEFAULT_MAX_STREAM_BYTES,
         dry_run: bool = False,
         signal_window: int = DEFAULT_SIGNAL_WINDOW,
         unknown_ceiling: float = DEFAULT_UNKNOWN_CEILING,
@@ -616,7 +620,10 @@ class Harvester:
         self.shard_max_lines = max(1, int(shard_max_lines))
         self.max_hashes = max(16, int(max_hashes))
         self.max_context_records = max(16, int(max_context_records))
-        self.max_records = int(max_records) if max_records is not None else None
+        self.max_records = (
+            int(max_records) if max_records is not None else DEFAULT_MAX_RECORDS
+        )
+        self.max_stream_bytes = max(4096, int(max_stream_bytes or DEFAULT_MAX_STREAM_BYTES))
         self.dry_run = bool(dry_run)
         self.signal_window = max(1, int(signal_window))
         self.unknown_ceiling = float(unknown_ceiling)
@@ -677,7 +684,9 @@ class Harvester:
         limit = max(1, int(window))
         windows: Dict[str, List[str]] = {"organic": [], "dry_run": [], "seed": []}
         try:
-            shards = sorted(self.harvest_dir.glob("shard-*.jsonl"), reverse=True)[:400]
+            shards = sorted(self.harvest_dir.glob("shard-*.jsonl"), reverse=True)[
+                :DEFAULT_MAX_WINDOW_SHARDS
+            ]
         except OSError:
             return windows
         for shard in shards:
@@ -725,20 +734,28 @@ class Harvester:
         if _is_holdout_path(path):
             return
         try:
-            handle = path.open("r", encoding="utf-8", errors="replace")
+            size = path.stat().st_size
+            if size > self.max_stream_bytes:
+                with path.open("rb") as handle:
+                    handle.seek(max(0, size - self.max_stream_bytes))
+                    raw = handle.read().decode("utf-8", errors="replace")
+                lines = raw.splitlines()
+                if raw and not raw.startswith("\n") and len(lines) > 1:
+                    lines = lines[1:]
+            else:
+                lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
         except OSError:
             return
-        with handle:
-            for line in handle:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    record = json.loads(line)
-                except ValueError:
-                    continue
-                if isinstance(record, dict):
-                    yield record
+        for line in lines:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                record = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(record, dict):
+                yield record
 
     def harvest(self, stream_paths: Optional[Sequence[Path | str]] = None) -> Dict[str, Any]:
         paths = (
@@ -976,7 +993,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="SASK telemetry/trace harvester")
     parser.add_argument("--repo-root", default=str(ROOT))
     parser.add_argument("--dry-run", action="store_true")
-    parser.add_argument("--max-records", type=int, default=None)
+    parser.add_argument("--max-records", type=int, default=DEFAULT_MAX_RECORDS)
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(list(argv) if argv is not None else None)
     summary = harvest_default(

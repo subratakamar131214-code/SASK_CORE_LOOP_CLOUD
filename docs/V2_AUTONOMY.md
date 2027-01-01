@@ -488,3 +488,22 @@ defects each bounded cycle with no external LLM calls.
   timings.
 - The HUD serves a digest document, not files; unknown paths return 404 and all
   mutating verbs return 405 with `Cache-Control: no-store` and a deny-all CSP.
+
+## 7. Repo-local skills (lazy progressive disclosure)
+
+- `skills/registry.json` lists 10 single-purpose skills and their metadata;
+  each body lives in `skills/<skill_id>/SKILL.md` (<= 500 lines, target <= 250).
+- `scripts/skill_registry.py --check` validates IDs, paths, line budgets,
+  wired modules, forbidden markers, and zero secret patterns.
+- `scripts/skill_registry.py --match <tag_or_module>` lazily loads only the
+  matched skill body. Skill bodies are never loaded in `scripts/relay_loop.py`.
+- No external skill packs, no `.100x/` artifacts, and no network calls in
+  skill loading.
+- Transcendental peak compiler: `compiler/peak_compiler.py` now adds non-math
+  horizon reframing (matter-vision, structural-state, materials-cognition,
+  ecological-systemic), emergent axes, multi-order depth chains,
+  `transcendence_score`, prior merge lineage, acyclic connectivity links, and
+  bounded audit-only working-set pruning (`additive_prune_quarantine_only_no_deletion`).
+- Bounded RSS mitigation: `cycle_telemetry` adds `max_ledger_bytes` in-place
+  tail compaction and bounded ledger tail reads; `data_harvester` bounds
+  `max_records`, stream bytes, and window shards.

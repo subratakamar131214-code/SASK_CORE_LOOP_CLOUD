@@ -3408,5 +3408,263 @@ class TestFrontierPeakCompilerForwarder(unittest.TestCase):
         self.assertIn("friction", {m["source_mode"] for m in payload["peak_compiler"]["all_artifacts"]})
 
 
+class TestTranscendentalCompilerAndSkills(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        (self.root / "state").mkdir(parents=True, exist_ok=True)
+        self.repo_root = Path(__file__).resolve().parent.parent
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_skill_registry_validation_and_lazy_match(self) -> None:
+        script = self.repo_root / "scripts" / "skill_registry.py"
+        checked = subprocess.run(
+            [
+                sys.executable,
+                str(script),
+                "--check",
+                "--repo-root",
+                str(self.repo_root),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        self.assertEqual(checked.returncode, 0, checked.stderr[-500:])
+        payload = json.loads(checked.stdout)
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["skill_count"], 10)
+        self.assertTrue(payload["lazy_progressive_disclosure"])
+        for skill in payload["skills"]:
+            self.assertLessEqual(skill["line_count"], 500)
+            self.assertGreater(skill["line_count"], 0)
+        registry = json.loads(
+            (self.repo_root / "skills" / "registry.json").read_text(encoding="utf-8")
+        )
+        ids = [entry["id"] for entry in registry["skills"]]
+        self.assertEqual(len(ids), 10)
+        self.assertEqual(len(set(ids)), 10)
+        for entry in registry["skills"]:
+            for field in (
+                "id",
+                "path",
+                "description",
+                "triggers",
+                "wired_modules",
+                "invoked_when",
+                "max_lines",
+                "read_only_guards",
+                "requires_env",
+                "boundary_tags",
+            ):
+                self.assertIn(field, entry)
+            self.assertTrue((self.repo_root / entry["path"]).is_file())
+            for module in entry["wired_modules"]:
+                self.assertTrue((self.repo_root / module).exists(), module)
+            text = (self.repo_root / entry["path"]).read_text(encoding="utf-8")
+            self.assertNotRegex(
+                text,
+                r"ibk_[A-Za-z0-9]{8,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}",
+            )
+            self.assertNotIn(".100x/", text)
+            self.assertNotIn("npx skills add", text)
+        matched = subprocess.run(
+            [
+                sys.executable,
+                str(script),
+                "--match",
+                "rss",
+                "--repo-root",
+                str(self.repo_root),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        self.assertEqual(matched.returncode, 0, matched.stderr[-500:])
+        match_payload = json.loads(matched.stdout)
+        returned_ids = [s["id"] for s in match_payload["skills"]]
+        self.assertEqual(returned_ids, ["rss-signal-hygiene"])
+        self.assertTrue(match_payload["skills"][0]["body_loaded"])
+        self.assertIn("RSS and Signal Hygiene", matched.stdout)
+        self.assertNotIn("wish-fiction-friction-compiler", matched.stdout)
+        self.assertNotIn("Transcendental Wish Fiction Friction Compiler", matched.stdout)
+        relay = (self.repo_root / "scripts" / "relay_loop.py").read_text(
+            encoding="utf-8"
+        )
+        self.assertNotIn("SKILL.md", relay)
+        self.assertNotIn("skills/registry.json", relay)
+
+    def test_transcendental_compiler_expansion(self) -> None:
+        compiler = peak_compiler.PeakCompiler(self.root)
+        prior = [
+            {
+                "artifact_id": "peak_wish_prior",
+                "source_mode": "wish",
+                "concept": "improve solver reliability",
+                "signature": "sigoldprovenance",
+            }
+        ]
+        first = compiler.compile(
+            ["improve solver reliability", "ecological soil sensor calibration"],
+            cycle=5,
+            seed=11,
+            prior_artifacts=prior,
+        )
+        self.assertTrue(first["ok"])
+        required_keys = (
+            "source_mode",
+            "transcendence_score",
+            "novelty",
+            "positivity",
+            "realizability",
+            "composite",
+            "expansion_axes",
+            "merged_lineage",
+            "connectivity_links",
+            "pruned_candidates_count",
+            "nearest_realizable_variant",
+            "unit_signature",
+            "boundary_status",
+            "ceiling_reason",
+            "physical_validation_required",
+        )
+        core_horizons = {
+            "matter_vision",
+            "structural_state",
+            "materials_cognition",
+            "ecological_systemic",
+        }
+        all_links = []
+        edge_pairs: set = set()
+        for artifact in first["all_artifacts"]:
+            for key in required_keys:
+                self.assertIn(key, artifact)
+            self.assertTrue(artifact["expansion_axes"])
+            for axis in artifact["expansion_axes"]:
+                self.assertFalse(
+                    peak_compiler.has_banned_scope_token(axis), axis
+                )
+            self.assertTrue(core_horizons.issubset(set(artifact["horizons"])))
+            self.assertGreaterEqual(len(artifact["horizons"]), 5)
+            orders = {r["order"] for r in artifact["horizon_reframings"]}
+            self.assertEqual(orders, {1, 2, 3})
+            self.assertGreaterEqual(artifact["depth_hops"], 3)
+            self.assertTrue(artifact["physical_validation_required"])
+            self.assertFalse(artifact["formal_proof_claimed"])
+            self.assertFalse(artifact["nearest_realizable_variant"]["claims_physical_reality"])
+            self.assertEqual(
+                artifact["pruned_candidates_count"], first["pruned_count"]
+            )
+            for forbidden in peak_compiler.FORBIDDEN_CLOSURE_TAGS:
+                self.assertNotIn(forbidden, json.dumps(artifact))
+            for link in artifact["connectivity_links"]:
+                self.assertEqual(link["reinforcement"], "positive")
+                self.assertFalse(link["circular"])
+                self.assertEqual(link["direction"], "higher_to_lower")
+                edge_pairs.add(
+                    (artifact["artifact_id"], link["target_artifact_id"])
+                )
+                all_links.append(link)
+        self.assertTrue(all_links)
+        # No reciprocal links: directed higher-ranked to lower-ranked only.
+        for source_id, target_id in edge_pairs:
+            self.assertNotIn((target_id, source_id), edge_pairs)
+        merged = [a for a in first["all_artifacts"] if a["merged_lineage"]]
+        self.assertTrue(merged)
+        self.assertTrue(
+            any("archive:sigoldprovenance" in a["merged_lineage"] for a in merged)
+        )
+        tr = first["transcendental"]
+        self.assertFalse(tr["math_or_logic_axes_present"])
+        self.assertEqual(tr["scope_isolation"], "compiler_only_non_math")
+        self.assertEqual(tr["reframing_orders"], [1, 2, 3])
+        self.assertGreater(tr["top_transcendence_score"], 0.0)
+        self.assertGreater(tr["emergent_axis_count"], 0)
+        audit = first["quarantine_audit"]
+        self.assertEqual(
+            audit["policy"], "additive_prune_quarantine_only_no_deletion"
+        )
+        self.assertLessEqual(first["working_set_size"], first["working_set_cap"])
+        self.assertLessEqual(first["working_set_cap"], peak_compiler.WORKING_SET_CAP)
+        # Breadth/depth/emergent growth continues across calls.
+        before = compiler.expansion_profile()
+        compiler.compile(
+            ["materials phase story in living soil"], cycle=6, seed=12
+        )
+        after = compiler.expansion_profile()
+        self.assertGreaterEqual(
+            after["catalog_axis_count"], before["catalog_axis_count"]
+        )
+        self.assertGreaterEqual(
+            after["emergent_axis_count"], before["emergent_axis_count"]
+        )
+        self.assertGreaterEqual(after["breadth"], 4)
+        self.assertFalse(after["math_or_logic_axes_present"])
+        for axis in after["catalog_axes"]:
+            self.assertFalse(peak_compiler.has_banned_scope_token(axis), axis)
+        # Bounded archive persistence + merge lineage without deletion.
+        wrapped = peak_compiler.compile_peak_artifacts(
+            ["improve solver reliability"],
+            cycle=1,
+            seed=0,
+            repo_root=self.root,
+            use_archive=True,
+            persist_archive=True,
+        )
+        archive_path = self.root / peak_compiler.ARCHIVE_RELATIVE
+        self.assertTrue(archive_path.is_file())
+        self.assertTrue(wrapped["archive_path"])
+        loaded = peak_compiler.load_peak_archive(self.root)
+        self.assertGreater(len(loaded), 0)
+        self.assertLessEqual(len(loaded), peak_compiler.MAX_ARCHIVE_ENTRIES)
+
+    def test_bounded_ledger_bytes_and_harvest_window(self) -> None:
+        ledger = self.root / "big_ledger.jsonl"
+        ledger.write_text(
+            "\n".join(
+                json.dumps({"n": i, "pad": "x" * 200}) for i in range(100)
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        before = ledger.stat().st_size
+        result = ct.compact_ledger_bounded(ledger, max_lines=20000, max_bytes=2048)
+        self.assertTrue(result["ok"])
+        self.assertTrue(result["compacted"])
+        self.assertTrue(ledger.is_file())
+        self.assertLess(ledger.stat().st_size, before)
+        self.assertLessEqual(ledger.stat().st_size, 2048)
+        self.assertGreater(result["after_lines"], 0)
+        self.assertTrue(ct.ledger_invariants(ledger)["ok"])
+        self.assertEqual(ct.MEMORY_INVARIANTS["max_ledger_lines"], 20000)
+        self.assertIn("max_ledger_bytes", ct.MEMORY_INVARIANTS)
+        self.assertEqual(
+            ct.MEMORY_INVARIANTS["bounded_harvest_max_records"],
+            dh.DEFAULT_MAX_RECORDS,
+        )
+        harvester = dh.Harvester(self.root)
+        self.assertEqual(harvester.max_records, dh.DEFAULT_MAX_RECORDS)
+        self.assertGreater(harvester.max_stream_bytes, 0)
+        self.assertLessEqual(
+            len(ct._ledger_records(ledger, limit=5)),
+            5,
+        )
+        mitigation = ct.attribute_rss_driver(
+            [
+                {"rss_mb_peak": 200.0, "harvested_records": 10},
+                {"rss_mb_peak": 230.0, "harvested_records": 60},
+            ]
+        )
+        self.assertEqual(
+            mitigation["mitigation"]["plan"],
+            "compact_ledger_bounded_plus_bounded_harvest_window",
+        )
+        self.assertIn("bounded_ledger_max_bytes", mitigation["mitigation"])
+        self.assertIn("bounded_harvest_max_records", mitigation["mitigation"])
+
+
 if __name__ == "__main__":
     unittest.main()

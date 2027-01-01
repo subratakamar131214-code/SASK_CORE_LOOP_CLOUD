@@ -1,0 +1,133 @@
+{
+  "version": 1,
+  "policy": {
+    "lazy_progressive_disclosure": true,
+    "never_load_all_in_relay_loop": true,
+    "max_lines_per_skill": 500,
+    "no_external_packs": true,
+    "no_100x_artifacts": true,
+    "no_secret_leak": true
+  },
+  "skills": [
+    {
+      "id": "multi-axis-frontier",
+      "path": "skills/multi-axis-frontier/SKILL.md",
+      "description": "Operate the extensible multi-axis domain registry: discover new domains, expand breadth and depth, cross-connect shared motifs, and prune bounded working-set candidates with audit only.",
+      "triggers": ["frontier", "multi-axis", "domain discovery", "breadth", "depth", "emergent axis", "cross-domain connection"],
+      "wired_modules": ["frontier_axes.py", "telos.py", "engineer.py", "solver_registry.py"],
+      "invoked_when": "A task needs new non-math domains or axes, cross-domain hypotheses, or bounded pruning of frontier candidates.",
+      "max_lines": 250,
+      "read_only_guards": ["verify_golden_suite.json", "verify_holdout_suite.json", "verify_integrity.json", "no file deletion or rename"],
+      "requires_env": [],
+      "boundary_tags": ["physical_validation_required", "additive_prune_quarantine_only_no_deletion", "no_heavy_provers"]
+    },
+    {
+      "id": "cross-formalism-translator",
+      "path": "skills/cross-formalism-translator/SKILL.md",
+      "description": "Translate solver obligations across formalisms while preserving constraints, units, and provenance; veto lossy translations with explicit mismatch tags.",
+      "triggers": ["translate", "cross-formalism", "formalisms", "constraint retention", "solver obligation", "mismatch veto"],
+      "wired_modules": ["solver_factory.py", "solver_registry.py"],
+      "invoked_when": "An obligation names a source and target formalism, or a backend change risks dropping constraints or changing semantics.",
+      "max_lines": 250,
+      "read_only_guards": ["do not weaken translation vetoes", "never drop constraints silently"],
+      "requires_env": [],
+      "boundary_tags": ["translation_semantic_mismatch", "dropped_constraints", "spec_drift", "physical_validation_required"]
+    },
+    {
+      "id": "paradox-boundary-auditor",
+      "path": "skills/paradox-boundary-auditor/SKILL.md",
+      "description": "Stress-test paradox and boundary cases and report honest boundary status, ceiling reason, missing axioms, and a minimal witness without false closure.",
+      "triggers": ["paradox", "boundary", "undecidable", "ceiling reason", "missing axioms", "minimal witness"],
+      "wired_modules": ["frontier_axes.py", "solver_factory.py", "report_linter.py", "insider_defect_router.py"],
+      "invoked_when": "A claim, report, or obligation touches self-reference, undecidability, physical limits, or resource ceilings.",
+      "max_lines": 250,
+      "read_only_guards": ["never emit forbidden closure tags", "verify_golden_suite.json", "verify_holdout_suite.json", "verify_integrity.json"],
+      "requires_env": [],
+      "boundary_tags": ["boundary_status", "ceiling_reason", "missing_axioms", "paradox_class", "minimal_witness", "physical_validation_required"]
+    },
+    {
+      "id": "wish-fiction-friction-compiler",
+      "path": "skills/wish-fiction-friction-compiler/SKILL.md",
+      "description": "Run the transcendental peak compiler for wishes, fictions, and frictions: non-math breadth, depth, emergent axes, horizon reframing, merge, connect, and bounded prune with honest variants.",
+      "triggers": ["wish", "fiction", "friction", "peak compiler", "transcendence", "reframing", "horizon", "emergent"],
+      "wired_modules": ["compiler/peak_compiler.py", "telos.py", "engineer.py"],
+      "invoked_when": "A cycle, wish, story premise, or logged friction needs the nearest bounded realizable variant with honest boundaries and no math/logic leakage.",
+      "max_lines": 250,
+      "read_only_guards": ["never delete artifacts or snapshots", "prune is audit only", "no file rename or move"],
+      "requires_env": [],
+      "boundary_tags": ["physical_validation_required", "additive_prune_quarantine_only_no_deletion", "no_math_or_logic_leakage", "nearest_realizable_variant"]
+    },
+    {
+      "id": "anti-masking-surgical-guard",
+      "path": "skills/anti-masking-surgical-guard/SKILL.md",
+      "description": "Keep fixes surgical and unmasked: preserve friction-to-nearest-realizable-alternative, rollback pointers, quarantine parity, and forbid silent masking of failures.",
+      "triggers": ["anti-masking", "surgical", "rollback pointer", "quarantine parity", "reconcile closed", "masking"],
+      "wired_modules": ["insider_defect_router.py", "scripts/surgical_solver_upgrade.py", "report_linter.py"],
+      "invoked_when": "A fix touches solver routing, defect classification, or reporting and could hide a real failure or break rollback safety.",
+      "max_lines": 250,
+      "read_only_guards": ["no delete, rename, or move", "preserve active_adapter and previous_known_good_adapter", "no force-push"],
+      "requires_env": [],
+      "boundary_tags": ["no_masking", "quarantine_parity", "rollback_pointers", "reconcile_closed"]
+    },
+    {
+      "id": "rss-signal-hygiene",
+      "path": "skills/rss-signal-hygiene/SKILL.md",
+      "description": "Keep memory bounded and signal clean: attribute RSS peaks to drivers, compact the telemetry ledger in place, bound harvest windows, and exclude non-solver noise from organic signal.",
+      "triggers": ["rss", "memory", "rss_creep", "ledger", "compact", "harvest window", "organic signal", "log_sizes"],
+      "wired_modules": ["cycle_telemetry.py", "scripts/relay_loop.py"],
+      "invoked_when": "RSS peaks approach the baseline tolerance, the ledger grows, or organic signal metrics look polluted.",
+      "max_lines": 250,
+      "read_only_guards": ["never delete the ledger or state snapshots", "compact in place only", "preserve relay PIDs unless a verified reload is required"],
+      "requires_env": [],
+      "boundary_tags": ["bounded_ledger_max_bytes", "bounded_harvest_max_records", "attribution_required", "physical_validation_required"]
+    },
+    {
+      "id": "inbox-gmail-forwarder",
+      "path": "skills/inbox-gmail-forwarder/SKILL.md",
+      "description": "Run the unified Gmail alert forwarder with canonical dedup, bounded send caps, backoff, env-only SMTP secrets, and spool fallback when secrets are missing.",
+      "triggers": ["gmail", "inbox", "forwarder", "alerts", "smtp", "spool", "dedup"],
+      "wired_modules": ["scripts/inbox_gmail_forwarder.py", "insider_defect_router.py", "scripts/relay_loop.py"],
+      "invoked_when": "Open defects, human tasks, quarantine items, or queue alerts need forwarding or dry-run inspection.",
+      "max_lines": 250,
+      "read_only_guards": ["never print, log, or commit raw secrets", "dry-run is non-mutating", "do not delete existing state files"],
+      "requires_env": ["GMAIL_SMTP_USER", "GMAIL_APP_PASSWORD", "ALERT_EMAIL_TO"],
+      "boundary_tags": ["env_based_auth_only", "secret_redaction", "configure_gmail_sender_secrets", "physical_validation_required"]
+    },
+    {
+      "id": "ci-sync-release-gate",
+      "path": "skills/ci-sync-release-gate/SKILL.md",
+      "description": "Run local gates, secret hygiene, and solver environment checks, then push cleanly and verify both GitHub Actions workflows and InstaBox sync.",
+      "triggers": ["ci", "release gate", "verify", "secret hygiene", "solver env", "instabox sync", "push"],
+      "wired_modules": ["verify.py", "scripts/secret_hygiene_check.py", "scripts/check_solver_env.py"],
+      "invoked_when": "Changes are staged for commit, or a sync or release gate must be verified on GitHub and InstaBox.",
+      "max_lines": 250,
+      "read_only_guards": ["verify_golden_suite.json", "verify_holdout_suite.json", "verify_integrity.json", "leave state/verifier_manifest.sha256 untracked", "no force-push"],
+      "requires_env": ["INSTABOX_API_KEY", "INSTABOX_MACHINE"],
+      "boundary_tags": ["free_tier_only", "env_based_auth_only", "no_secret_leak", "physical_validation_required"]
+    },
+    {
+      "id": "spec-griller-surgical-diff",
+      "path": "skills/spec-griller-surgical-diff/SKILL.md",
+      "description": "Distilled single-file spec grilling: surface hidden assumptions, edge cases, and boundary conditions before making the smallest surgical diff that satisfies the spec.",
+      "triggers": ["spec", "grill", "assumptions", "edge case", "surgical diff", "requirements"],
+      "wired_modules": ["compiler/peak_compiler.py", "scripts/surgical_solver_upgrade.py", "report_linter.py"],
+      "invoked_when": "A request is ambiguous, broad, or touches shared compiler and reporting contracts before any edit is made.",
+      "max_lines": 250,
+      "read_only_guards": ["no external packs or CLI install", "no .100x artifacts", "do not delete, rename, or move files"],
+      "requires_env": [],
+      "boundary_tags": ["minimal_surgical_diff", "honest_boundaries", "physical_validation_required"]
+    },
+    {
+      "id": "invariant-first-tdd",
+      "path": "skills/invariant-first-tdd/SKILL.md",
+      "description": "Write deterministic invariant-first checks for new behavior, then run the smallest covering gate; keep rollback and quarantine invariants intact without adding external test CLIs.",
+      "triggers": ["tdd", "invariant", "tests", "regression", "quarantine parity", "rollback"],
+      "wired_modules": ["tests/test_v2_autonomy_controls.py", "verify.py", "insider_defect_router.py"],
+      "invoked_when": "A change adds behavior, fixes a defect, or alters routing, telemetry, or compiler contracts that need deterministic tests.",
+      "max_lines": 250,
+      "read_only_guards": ["do not weaken assertions or skip tests", "verify_golden_suite.json", "verify_holdout_suite.json", "verify_integrity.json"],
+      "requires_env": [],
+      "boundary_tags": ["deterministic_tests", "no_external_cli", "physical_validation_required"]
+    }
+  ]
+}

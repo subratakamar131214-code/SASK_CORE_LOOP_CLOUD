@@ -62,6 +62,7 @@ TARGET_FILES: Dict[str, str] = {
     "frontier_axes": "frontier_axes.py",
     "peak_compiler": "compiler/peak_compiler.py",
     "inbox_gmail_forwarder": "scripts/inbox_gmail_forwarder.py",
+    "skill_registry": "scripts/skill_registry.py",
 }
 REQUIRED_SYMBOLS: Dict[str, Tuple[str, ...]] = {
     "self": ("detect_triggers", "surgical_upgrade", "request_upgrade"),
@@ -76,6 +77,7 @@ REQUIRED_SYMBOLS: Dict[str, Tuple[str, ...]] = {
     "frontier_axes": ("FrontierAxisRegistry", "domain_registry", "run_frontier_expansion", "stress_test_paradox"),
     "peak_compiler": ("PeakCompiler", "compile_peak_artifacts"),
     "inbox_gmail_forwarder": ("run_forwarder", "collect_alerts", "alert_fingerprint"),
+    "skill_registry": ("check_skills", "match_skills"),
 }
 CIRCUIT_BREAKER_MAX_ATTEMPTS = 3
 ROLLBACK_REASONS = frozenset(

@@ -1437,6 +1437,8 @@ class EngineeringEngine:
                 seed=self.seed,
                 limit=12,
                 repo_root=self.repo_root,
+                use_archive=True,
+                persist_archive=not self.dry_run,
             )
         except Exception:
             self.silent_fallbacks.append("peak_compiler_unavailable")
@@ -1537,6 +1539,23 @@ class EngineeringEngine:
         metrics["peak_wishes"] = int((by_mode.get("wish") or {}).get("count", 0))
         metrics["peak_fictions"] = int((by_mode.get("fiction") or {}).get("count", 0))
         metrics["peak_frictions"] = int((by_mode.get("friction") or {}).get("count", 0))
+        transcendental = (peak_summary or {}).get("transcendental") or {}
+        metrics["compiler_transcendence_peak"] = float(
+            transcendental.get("top_transcendence_score", 0.0) or 0.0
+        )
+        metrics["compiler_breadth"] = int(transcendental.get("breadth", 0) or 0)
+        metrics["compiler_emergent_axes"] = int(
+            transcendental.get("emergent_axis_count", 0) or 0
+        )
+        metrics["compiler_connectivity_links"] = int(
+            transcendental.get("connectivity_link_count", 0) or 0
+        )
+        metrics["compiler_merged_lineage"] = int(
+            transcendental.get("merge_lineage_count", 0) or 0
+        )
+        metrics["compiler_math_axis_leak"] = bool(
+            transcendental.get("math_or_logic_axes_present", False)
+        )
 
         # 1. Wish funnel expansion (stage 1 specs, dedup gate) via wish_engine.
         try:

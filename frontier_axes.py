@@ -694,3 +694,5 @@ def run_frontier_expansion(
     if not dry_run:
         registry.persist_audit(summary)
     return summary
+
+# Skill pointer (loaded on demand only; never imported by this module).
