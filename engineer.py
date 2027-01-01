@@ -1438,7 +1438,7 @@ class EngineeringEngine:
                 limit=12,
                 repo_root=self.repo_root,
                 use_archive=True,
-                persist_archive=not self.dry_run,
+                persist_archive=True,
             )
         except Exception:
             self.silent_fallbacks.append("peak_compiler_unavailable")
