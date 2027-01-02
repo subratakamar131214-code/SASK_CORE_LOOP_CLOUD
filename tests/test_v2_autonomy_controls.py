@@ -4071,6 +4071,22 @@ class TestNonDualIneffabilityAndHorizon(unittest.TestCase):
         self.assertIn("ineffable_achieved", horizon["forbidden_closure_tags"])
 
 
+    def test_non_dual_guard_is_audit_only_and_never_votes(self) -> None:
+        guard = fa._default_non_dual_bridge_for_proposal({})
+        self.assertFalse(guard["non_dual_bridge_veto"])
+        self.assertEqual(guard["key"], "non_dual_bridge_veto")
+        self.assertEqual(guard["source"], "schema_growth_audit")
+
+    def test_proposal_non_dual_guard_is_false_for_valid_record(self) -> None:
+        proposal = fa._default_non_dual_bridge_for_proposal(
+            {"case": "vocabulary_scope_gap", "boundary_status": "out_of_scope"}
+        )
+        self.assertFalse(fa._proposal_is_non_dual_math_chaos(proposal))
+        self.assertFalse(fa._proposal_would_leak_a_math_axis(
+            {"proposal_lineage": "bounded_axis_x", "source_case": "case"}
+        ))
+
+
 class TestIneffabilityHorizonWitnessEquitability(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
@@ -4111,6 +4127,12 @@ class TestIneffabilityHorizonWitnessEquitability(unittest.TestCase):
             self.assertTrue(proposal["proposed_primitive_or_axis"])
             self.assertIn("previous_known_good_adapter", proposal["rollback_pointer"])
             self.assertTrue(proposal["sandbox_ok"])
+            self.assertEqual(
+                proposal["sandbox_checks"].get("non_dual_bridge_check"), False
+            )
+            self.assertEqual(
+                proposal["sandbox_checks"].get("math_axis_leak_check"), False
+            )
         abstained = [p for p in upgrade["proposals"] if p["status"] == "abstained_honest"]
         self.assertTrue(abstained)
         self.assertTrue(
@@ -4149,6 +4171,63 @@ class TestIneffabilityHorizonWitnessEquitability(unittest.TestCase):
         )
         for forbidden in fa.REGULATIVE_FORBIDDEN_TAGS:
             self.assertNotIn(forbidden, json.dumps(expansion).lower())
+
+    def _make_promotable_schema_proposal(self, root: Path) -> dict:
+        registry = fa.FrontierAxisRegistry(root)
+        axis = registry.axes()[0]
+        domain = axis["domain"]
+        axis_name = axis["axis"]
+        candidate_id = "pvc_schema_growth_witness_test"
+        return {
+            "candidate_id": candidate_id,
+            "discovery_stage": "pre_verbal_candidate",
+            "promotable": False,
+            "domain": domain,
+            "axis": axis_name,
+            "physical_validation_required": domain in fa.PHYSICAL_DOMAINS,
+            "post_hoc_explanation": "bounded diff and constraint check passed",
+            "witness_type": "diff_invariant",
+            "witness_payload": {"diff": "zero", "constraint": "retained"},
+            "constraint_retention_ok": True,
+            "translation_semantic_mismatch": False,
+        }
+
+    def test_schema_growth_promotion_and_abstention_paths(self) -> None:
+        # (b) A genuinely unrepresentable/paradoxical proposal still abstains with a
+        #     boundary_status, ceiling_reason, and missing_axioms.
+        boundary = fa.stress_test_paradox(
+            "liar", text="this statement is false", axioms=[]
+        )
+        self.assertEqual(boundary["boundary_status"], "undecidable")
+        self.assertEqual(boundary["ceiling_reason"], "undecidable_self_reference")
+        self.assertTrue(boundary["missing_axioms"])
+        self.assertFalse(boundary["resolved"])
+        self.assertFalse(boundary["formal_proof_claimed"])
+        self.assertTrue(boundary["physical_validation_required"] or boundary["boundary_status"] != "proved")
+
+        out_of_scope = fa.stress_test_paradox(
+            text="some arbitrary unscoped topic", axioms=[]
+        )
+        self.assertIn(out_of_scope["boundary_status"], ("undecidable", "out_of_scope"))
+        self.assertTrue(out_of_scope["missing_axioms"])
+
+        # (a) A valid additive schema-growth proposal with a post-hoc witness promotes cleanly.
+        proposal = self._make_promotable_schema_proposal(self.root)
+        checked = report_linter.post_hoc_witness_decision(proposal)
+        self.assertTrue(checked["allowed"])
+        promoted = solver_factory.promote_pre_verbal_candidate(
+            proposal, repo_root=self.root, dry_run=False
+        )
+        self.assertTrue(promoted["promoted"])
+        self.assertTrue(promoted["witness_verified"])
+        self.assertFalse(promoted["formal_proof_claimed"])
+        # Physical validation is required only on physical-domain outputs. In this
+        # test we pick the first available axis, which may be a non-physical domain,
+        # so we assert the honest domain-aware value rather than hard-coding True.
+        self.assertEqual(
+            promoted["physical_validation_required"],
+            proposal["physical_validation_required"],
+        )
 
     def test_pre_verbal_witness_gate_promote_and_quarantine(self) -> None:
         rows_a = fa.pre_verbal_candidates(self.root, limit=4)

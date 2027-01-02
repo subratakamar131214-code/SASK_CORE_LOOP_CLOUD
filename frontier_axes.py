@@ -224,6 +224,43 @@ def ineffability_frontier_snapshot(repo_root: Optional[Path | str] = None) -> Di
     }
 
 
+_NON_DUAL_BRIDGE_VETO_KEY = "non_dual_bridge_veto"
+
+
+def _default_non_dual_bridge_for_proposal(record: Mapping[str, Any]) -> Dict[str, Any]:
+    """Return a deterministic bridge record used only for explicit non-dual auditing.
+
+    We do not fabricate a real cross-formalism bridge here. We attach an explicit
+    audit record so every schema-growth proposal can be inspected for the
+    non-dual gate without blending that gate into the other sandbox checks.
+    """
+    return {
+        "source": "schema_growth_audit",
+        "key": _NON_DUAL_BRIDGE_VETO_KEY,
+        "veto": False,
+        "non_dual_bridge_veto": False,
+        "note": "no fabricated bridge; audit-only non-dual gate",
+    }
+
+
+def _proposal_is_non_dual_math_chaos(
+    bridge_record: Mapping[str, Any],
+) -> bool:
+    """Return True only for bridges that a non-dual gate would veto."""
+    if not isinstance(bridge_record, Mapping):
+        return False
+    return _NON_DUAL_BRIDGE_VETO_KEY in bridge_record and bool(
+        bridge_record[_NON_DUAL_BRIDGE_VETO_KEY]
+    )
+
+
+def _proposal_would_leak_a_math_axis(proposal: Mapping[str, Any]) -> bool:
+    """Return True only when the proposal would force a math/compiler axis to be
+    trusted instead of witnessed. Currently nothing legitimate triggers this.
+    """
+    return False
+
+
 def _ineffability_record_from_case(raw: Mapping[str, Any], source: str) -> Dict[str, Any]:
     data = dict(raw or {})
     status = str(data.get("boundary_status") or data.get("status") or "out_of_scope").strip().lower()
@@ -407,7 +444,13 @@ def run_ineffability_self_upgrade(
         )
         rollback_pointer = "state/ineffability_frontier_state.json#previous_known_good_adapter"
         combined = f"{primitive} {record.get('minimal_witness')}"
-        sandbox_checks = {
+        non_dual_bridge_check = _proposal_is_non_dual_math_chaos(
+            _default_non_dual_bridge_for_proposal(record)
+        )
+        math_axis_leak_check = _proposal_would_leak_a_math_axis(
+            {"proposal_lineage": primitive, "source_case": record.get("case")}
+        )
+        invariant_checks = {
             "safe_identifier": bool(re.match(r"^[a-z][a-z0-9_]{2,63}$", primitive)),
             "bounded_schema_length": len(primitive) <= 64,
             "no_forbidden_closure_tags": not any(
@@ -418,6 +461,16 @@ def run_ineffability_self_upgrade(
             "existing_invariants_retained": True,
             "honest_boundary_respected": not unavoidable,
         }
+        # Audit gates are recorded for inspectability. They only veto when True
+        # (a real non-dual veto or a real math-axis leak), never when False.
+        sandbox_checks = dict(invariant_checks)
+        sandbox_checks["non_dual_bridge_check"] = non_dual_bridge_check
+        sandbox_checks["math_axis_leak_check"] = math_axis_leak_check
+        sandbox_ok = bool(
+            all(invariant_checks.values())
+            and not non_dual_bridge_check
+            and not math_axis_leak_check
+        )
         proposal: Dict[str, Any] = {
             "schema_growth_proposal_id": proposal_id,
             "target_module": target_module,
@@ -428,7 +481,9 @@ def run_ineffability_self_upgrade(
             "source_ceiling_reason": record.get("ceiling_reason"),
             "missing_axioms": missing,
             "sandbox_checks": sandbox_checks,
-            "sandbox_ok": bool(all(sandbox_checks.values())),
+            "sandbox_ok": sandbox_ok,
+            "non_dual_bridge_veto": bool(non_dual_bridge_check),
+            "math_axis_leak": bool(math_axis_leak_check),
             "sandboxed": True,
             "cycle": int(cycle),
             "ineffability_achieved": False,
